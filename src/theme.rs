@@ -5,27 +5,124 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
     Vec2,
 };
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const GOLOS: &[u8] = include_bytes!("../assets/fonts/GolosText.ttf");
 const LITERATA: &[u8] = include_bytes!("../assets/fonts/Literata.ttf");
 
-/// Фон окна — тёплый уголь.
-pub const BG: Color32 = Color32::from_rgb(0x17, 0x16, 0x1A);
-/// Поля ввода, наведение.
-pub const SURFACE: Color32 = Color32::from_rgb(0x22, 0x20, 0x27);
-pub const SURFACE_HOVER: Color32 = Color32::from_rgb(0x2C, 0x29, 0x33);
-/// Основной текст — тёплая бумага.
-pub const TEXT: Color32 = Color32::from_rgb(0xED, 0xE7, 0xDD);
-/// Подписи, второстепенное.
-pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8E, 0x87, 0x7E);
-/// Единственный акцент: выбранное настроение, главная кнопка.
-pub const ACCENT: Color32 = Color32::from_rgb(0xC8, 0xA1, 0x5A);
-/// Линии вместо рамок.
-pub const LINE: Color32 = Color32::from_rgb(0x35, 0x31, 0x3A);
-/// Ошибки и удаление.
-pub const ERROR: Color32 = Color32::from_rgb(0xD0, 0x6C, 0x5E);
-
 const SERIF: &str = "serif";
+
+/// Доступные темы. `Paper` — исходная «ночная бумага», `Vercel` — чёрно-белая
+/// с синим акцентом.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    Paper,
+    Vercel,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 2] = [Theme::Paper, Theme::Vercel];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Theme::Paper => "Ночная бумага",
+            Theme::Vercel => "Vercel",
+        }
+    }
+
+    fn index(self) -> u8 {
+        match self {
+            Theme::Paper => 0,
+            Theme::Vercel => 1,
+        }
+    }
+}
+
+struct Palette {
+    bg: Color32,
+    surface: Color32,
+    surface_hover: Color32,
+    text: Color32,
+    text_dim: Color32,
+    accent: Color32,
+    line: Color32,
+    error: Color32,
+}
+
+static PAPER: Palette = Palette {
+    bg: Color32::from_rgb(0x17, 0x16, 0x1A),
+    surface: Color32::from_rgb(0x22, 0x20, 0x27),
+    surface_hover: Color32::from_rgb(0x2C, 0x29, 0x33),
+    text: Color32::from_rgb(0xED, 0xE7, 0xDD),
+    text_dim: Color32::from_rgb(0x8E, 0x87, 0x7E),
+    accent: Color32::from_rgb(0xC8, 0xA1, 0x5A),
+    line: Color32::from_rgb(0x35, 0x31, 0x3A),
+    error: Color32::from_rgb(0xD0, 0x6C, 0x5E),
+};
+
+static VERCEL: Palette = Palette {
+    bg: Color32::from_rgb(0x00, 0x00, 0x00),
+    surface: Color32::from_rgb(0x0A, 0x0A, 0x0A),
+    surface_hover: Color32::from_rgb(0x17, 0x17, 0x17),
+    text: Color32::from_rgb(0xED, 0xED, 0xED),
+    text_dim: Color32::from_rgb(0x8F, 0x8F, 0x8F),
+    accent: Color32::from_rgb(0x00, 0x70, 0xF3),
+    line: Color32::from_rgb(0x2E, 0x2E, 0x2E),
+    error: Color32::from_rgb(0xFF, 0x61, 0x66),
+};
+
+static ACTIVE: AtomicU8 = AtomicU8::new(0);
+
+fn palette() -> &'static Palette {
+    match ACTIVE.load(Ordering::Relaxed) {
+        1 => &VERCEL,
+        _ => &PAPER,
+    }
+}
+
+pub fn theme() -> Theme {
+    if ACTIVE.load(Ordering::Relaxed) == 1 {
+        Theme::Vercel
+    } else {
+        Theme::Paper
+    }
+}
+
+pub fn set_theme(theme: Theme) {
+    ACTIVE.store(theme.index(), Ordering::Relaxed);
+}
+
+pub fn bg() -> Color32 {
+    palette().bg
+}
+
+pub fn surface() -> Color32 {
+    palette().surface
+}
+
+pub fn surface_hover() -> Color32 {
+    palette().surface_hover
+}
+
+pub fn text() -> Color32 {
+    palette().text
+}
+
+pub fn text_dim() -> Color32 {
+    palette().text_dim
+}
+
+pub fn accent() -> Color32 {
+    palette().accent
+}
+
+pub fn line() -> Color32 {
+    palette().line
+}
+
+pub fn error() -> Color32 {
+    palette().error
+}
 
 pub fn body(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -58,10 +155,12 @@ pub fn install(ctx: &egui::Context) {
 
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
+    apply(ctx);
+}
 
-    ctx.all_styles_mut(|style| {
-        apply_style(style);
-    });
+/// Перекрашивает уже открытые виджеты под выбранную тему.
+pub fn apply(ctx: &egui::Context) {
+    ctx.all_styles_mut(apply_style);
 }
 
 fn apply_style(style: &mut egui::Style) {
@@ -76,15 +175,15 @@ fn apply_style(style: &mut egui::Style) {
 
     let visuals = &mut style.visuals;
     visuals.dark_mode = true;
-    visuals.override_text_color = Some(TEXT);
-    visuals.panel_fill = BG;
-    visuals.window_fill = BG;
-    visuals.extreme_bg_color = SURFACE;
-    visuals.faint_bg_color = SURFACE;
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.35);
-    visuals.selection.stroke = Stroke::new(1.0, TEXT);
+    visuals.override_text_color = Some(text());
+    visuals.panel_fill = bg();
+    visuals.window_fill = bg();
+    visuals.extreme_bg_color = surface();
+    visuals.faint_bg_color = surface();
+    visuals.selection.bg_fill = accent().gamma_multiply(0.35);
+    visuals.selection.stroke = Stroke::new(1.0, text());
     // Курсор ввода — бумажный, вместо синего по умолчанию.
-    visuals.text_cursor.stroke = Stroke::new(1.5, TEXT);
+    visuals.text_cursor.stroke = Stroke::new(1.5, text());
 
     for widget in [
         &mut visuals.widgets.noninteractive,
@@ -96,15 +195,15 @@ fn apply_style(style: &mut egui::Style) {
         widget.corner_radius = CornerRadius::same(4);
     }
 
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
-    visuals.widgets.inactive.weak_bg_fill = SURFACE;
-    visuals.widgets.inactive.bg_fill = SURFACE;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, TEXT_DIM);
-    visuals.widgets.hovered.weak_bg_fill = SURFACE_HOVER;
-    visuals.widgets.hovered.bg_fill = SURFACE_HOVER;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.weak_bg_fill = SURFACE_HOVER;
-    visuals.widgets.active.bg_fill = SURFACE_HOVER;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, line());
+    visuals.widgets.inactive.weak_bg_fill = surface();
+    visuals.widgets.inactive.bg_fill = surface();
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, text_dim());
+    visuals.widgets.hovered.weak_bg_fill = surface_hover();
+    visuals.widgets.hovered.bg_fill = surface_hover();
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, accent());
+    visuals.widgets.active.weak_bg_fill = surface_hover();
+    visuals.widgets.active.bg_fill = surface_hover();
 
     style.spacing.item_spacing = Vec2::new(12.0, 12.0);
     style.spacing.button_padding = Vec2::new(16.0, 8.0);

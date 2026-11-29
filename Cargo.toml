@@ -7,7 +7,10 @@ edition = "2024"
 anyhow = "1.0.104"
 chrono = "0.4.45"
 eframe = "0.37.0"
+egui_extras = { version = "0.37.0", features = ["file", "image"] }
 egui_plot = "0.38.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+rfd = "0.15"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 # Цвет заголовка окна Windows задаётся только через DWM. Оба крейта уже

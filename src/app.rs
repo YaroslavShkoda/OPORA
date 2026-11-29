@@ -3,6 +3,7 @@ use eframe::egui::{self, Align2, RichText, Stroke};
 use opora::db;
 use opora::entry::{self, Entry};
 use rusqlite::Connection;
+use std::path::{Path, PathBuf};
 
 use crate::theme;
 
@@ -28,16 +29,19 @@ enum Section {
     Notes,
     Tasks,
     Goals,
+    /// Задумка на будущее: раздел пока пустой.
+    Programming,
     /// Пока пустой раздел: появится позже, но место в навигации уже есть.
     Settings,
 }
 
 impl Section {
-    const ALL: [Section; 4] = [
-        Section::Sleep,
+    const ALL: [Section; 5] = [
         Section::Notes,
+        Section::Sleep,
         Section::Tasks,
         Section::Goals,
+        Section::Programming,
     ];
 
     fn title(self) -> &'static str {
@@ -46,6 +50,7 @@ impl Section {
             Section::Notes => "Заметки",
             Section::Tasks => "Дела",
             Section::Goals => "Цели",
+            Section::Programming => "Программирование",
             Section::Settings => "Настройки",
         }
     }
@@ -57,6 +62,7 @@ impl Section {
             Section::Notes => "notes",
             Section::Tasks => "tasks",
             Section::Goals => "goals",
+            Section::Programming => "programming",
             Section::Settings => "settings",
         }
     }
@@ -121,6 +127,12 @@ pub struct App {
     note: String,
     /// Сновидение не запомнилось: поле скрыто, в базу уйдёт пустая строка.
     dream_unknown: bool,
+    /// Форма сна открыта: по умолчанию она спрятана, чтобы видеть список.
+    sleep_form: bool,
+    /// Дата редактируемой записи сна; None — сегодняшняя.
+    sleep_edit_date: Option<NaiveDate>,
+    /// Задание для будущего OpenCode.
+    programming_text: String,
     /// Заметка, открытая на весь экран. Пока одна на всё приложение.
     note_draft: Option<NoteDraft>,
     /// Новая строка дела/цели, которую ещё не создали.
@@ -142,18 +154,24 @@ pub struct App {
 impl App {
     pub fn new(conn: Connection, ctx: &egui::Context) -> Self {
         theme::install(ctx);
+        // Декодеры картинок для заметок и заданий.
+        egui_extras::install_image_loaders(ctx);
         // Стартовый масштаб — как после Ctrl+0, независимо от прошлой сессии.
         ctx.set_zoom_factor(1.0);
 
         let mut app = Self {
             conn,
-            section: Section::Sleep,
+            // День начинается с заметок: «Сон» открывается по клику.
+            section: Section::Notes,
             items: Vec::new(),
             date: entry::today(),
             sleep_text: String::new(),
             mood: 5,
             note: String::new(),
             dream_unknown: false,
+            sleep_form: false,
+            sleep_edit_date: None,
+            programming_text: String::new(),
             note_draft: None,
             task_draft: None,
             status: None,
@@ -198,7 +216,11 @@ impl App {
     }
 
     fn load_day(&mut self) {
-        match db::load(&self.conn, self.date) {
+        self.load_date(self.date);
+    }
+
+    fn load_date(&mut self, date: NaiveDate) {
+        match db::load(&self.conn, date) {
             Ok(Some(entry)) => {
                 self.sleep_text = entry.sleep_hours.map(|h| h.to_string()).unwrap_or_default();
                 self.mood = entry.mood;
@@ -217,6 +239,20 @@ impl App {
             }
             Err(err) => self.error = Some(format!("не удалось прочитать запись: {err}")),
         }
+    }
+
+    /// Дата, с которой работает открытая форма сна.
+    fn form_date(&self) -> NaiveDate {
+        self.sleep_edit_date.unwrap_or(self.date)
+    }
+
+    /// Открывает форму сна для уже сохранённого дня.
+    fn open_sleep(&mut self, date: NaiveDate) {
+        self.sleep_edit_date = Some(date);
+        self.load_date(date);
+        self.sleep_form = true;
+        self.error = None;
+        self.status = None;
     }
 
     fn parse_sleep(&self) -> Result<Option<f32>, String> {
@@ -240,7 +276,7 @@ impl App {
         let result = self
             .parse_sleep()
             .and_then(|sleep| {
-                Entry::new(self.date, sleep, self.mood, note).map_err(|e| e.to_string())
+                Entry::new(self.form_date(), sleep, self.mood, note).map_err(|e| e.to_string())
             })
             .and_then(|entry| db::save(&self.conn, &entry).map_err(|e| e.to_string()));
 
@@ -254,7 +290,12 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
-        let date = self.date;
+        // В открытой форме сна показываем дату редактируемой записи.
+        let date = if self.section == Section::Sleep && self.sleep_form {
+            self.form_date()
+        } else {
+            self.date
+        };
         let mut add = false;
 
         ui.horizontal(|ui| {
@@ -262,19 +303,19 @@ impl App {
                 ui.label(
                     RichText::new(format!("{} {}", date.day(), MONTHS[date.month0() as usize]))
                         .font(theme::serif(34.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.label(
                     RichText::new(format!("{}, {}", weekday_ru(date), date.year()))
                         .font(theme::body(13.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(6.0);
                 // Название открытого раздела — под датой, крупно.
                 ui.label(
                     RichText::new(self.section.title())
                         .font(theme::body(24.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
             });
 
@@ -286,7 +327,7 @@ impl App {
                     .task_draft
                     .as_ref()
                     .is_some_and(|draft| draft.section == self.section),
-                Section::Sleep | Section::Settings => false,
+                Section::Sleep | Section::Programming | Section::Settings => false,
             };
             if matches!(
                 self.section,
@@ -315,7 +356,7 @@ impl App {
                         text: String::new(),
                     });
                 }
-                Section::Sleep | Section::Settings => {}
+                Section::Sleep | Section::Programming | Section::Settings => {}
             }
             self.focus_new = true;
         }
@@ -345,36 +386,108 @@ impl App {
 
         let selected = self.section == section;
         let color = if selected {
-            theme::ACCENT
+            theme::accent()
         } else if response.hovered() {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         };
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if response.clicked() && self.section != section {
-            // Незаконченные строки не теряем при переходе.
-            self.commit_task();
-            self.finish_note();
-            self.section = section;
+            self.switch_section(section);
         }
 
-        // Значок и подпись — по одной вертикальной оси.
+        // Значок и подпись — по одной вертикальной оси; значок крупный.
         let icon_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.center().x - 11.0, rect.top() + 6.0),
-            egui::vec2(22.0, 22.0),
+            egui::pos2(rect.center().x - 14.0, rect.top() + 4.0),
+            egui::vec2(28.0, 28.0),
         );
         let painter = ui.painter();
         section_icon(painter, icon_rect, section, color);
-        painter.text(
-            egui::pos2(rect.center().x, rect.top() + 37.0),
-            Align2::CENTER_TOP,
-            section.title(),
-            theme::body(15.0),
-            color,
-        );
+        if section == Section::Programming {
+            // Длинное слово не помещается в узкую панель — переносим.
+            painter.text(
+                egui::pos2(rect.center().x, rect.top() + 36.0),
+                Align2::CENTER_TOP,
+                "Программи-",
+                theme::body(13.0),
+                color,
+            );
+            painter.text(
+                egui::pos2(rect.center().x, rect.top() + 51.0),
+                Align2::CENTER_TOP,
+                "рование",
+                theme::body(13.0),
+                color,
+            );
+        } else {
+            painter.text(
+                egui::pos2(rect.center().x, rect.top() + 40.0),
+                Align2::CENTER_TOP,
+                section.title(),
+                theme::body(15.0),
+                color,
+            );
+        }
+    }
+
+    /// Переход между разделами: незаконченные строки не теряем.
+    fn switch_section(&mut self, section: Section) {
+        if self.section == section {
+            return;
+        }
+        self.commit_task();
+        self.finish_note();
+        self.section = section;
+    }
+
+    /// Ctrl+Tab, Ctrl+Shift+Tab и Ctrl+1…Ctrl+6 переключают вкладки.
+    fn handle_tab_shortcuts(&mut self, ctx: &egui::Context) {
+        const TABS: [Section; 6] = [
+            Section::Notes,
+            Section::Sleep,
+            Section::Tasks,
+            Section::Goals,
+            Section::Programming,
+            Section::Settings,
+        ];
+        let current = TABS
+            .iter()
+            .position(|tab| *tab == self.section)
+            .unwrap_or(0);
+        let mut target = None;
+
+        ctx.input_mut(|input| {
+            if input.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Tab,
+            ) {
+                target = Some((current + TABS.len() - 1) % TABS.len());
+            } else if input.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab) {
+                target = Some((current + 1) % TABS.len());
+            } else {
+                const KEYS: [egui::Key; 6] = [
+                    egui::Key::Num1,
+                    egui::Key::Num2,
+                    egui::Key::Num3,
+                    egui::Key::Num4,
+                    egui::Key::Num5,
+                    egui::Key::Num6,
+                ];
+                for (index, key) in KEYS.into_iter().enumerate() {
+                    if input.consume_key(egui::Modifiers::COMMAND, key) {
+                        target = Some(index);
+                        break;
+                    }
+                }
+            }
+        });
+
+        if let Some(index) = target {
+            self.switch_section(TABS[index]);
+        }
     }
 
     /// Лёгкое уведомление справа сверху; гаснет само через пару секунд.
@@ -394,15 +507,15 @@ impl App {
             .interactable(false)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::LINE))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::line()))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(14, 9))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(&message)
                                 .font(theme::body(13.5))
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
                     });
             });
@@ -419,7 +532,7 @@ impl App {
             ui.label(
                 RichText::new(err)
                     .font(theme::body(13.0))
-                    .color(theme::ERROR),
+                    .color(theme::error()),
             );
             ui.add_space(12.0);
         }
@@ -428,9 +541,82 @@ impl App {
             Section::Sleep => self.day_form(ui),
             Section::Notes => self.notes_grid(ui),
             Section::Tasks | Section::Goals => self.checklist_page(ui),
-            // Настройки появятся позже; пока только место в навигации.
-            Section::Settings => {}
+            Section::Programming => self.programming_page(ui),
+            Section::Settings => self.settings_page(ui),
         }
+    }
+
+    /// Настройки: пока только выбор темы.
+    fn settings_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Тема")
+                .font(theme::body(13.0))
+                .color(theme::text_dim()),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            for choice in theme::Theme::ALL {
+                let selected = theme::theme() == choice;
+                let button = egui::Button::new(
+                    RichText::new(choice.title())
+                        .font(theme::body(15.0))
+                        .color(if selected { theme::bg() } else { theme::text() }),
+                )
+                .fill(if selected {
+                    theme::accent()
+                } else {
+                    theme::surface()
+                })
+                .stroke(Stroke::new(
+                    1.0,
+                    if selected {
+                        theme::accent()
+                    } else {
+                        theme::line()
+                    },
+                ))
+                .corner_radius(4.0)
+                .min_size(egui::vec2(170.0, 38.0));
+                if ui.add(button).clicked() && !selected {
+                    theme::set_theme(choice);
+                    theme::apply(ui.ctx());
+                }
+            }
+        });
+    }
+
+    /// «Программирование»: пока только поле задания для будущего OpenCode.
+    fn programming_page(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Задание для OpenCode")
+                .font(theme::body(13.0))
+                .color(theme::text_dim()),
+        );
+        ui.add_space(8.0);
+        let id = egui::Id::unique("programming-task");
+        auto_close(ui, id, &mut self.programming_text);
+        let width = ui.available_width();
+        egui::Frame::NONE
+            .stroke(Stroke::new(1.0, theme::line()))
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.add_sized(
+                    egui::vec2(width - 22.0, 150.0),
+                    egui::TextEdit::multiline(&mut self.programming_text)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .hint_text("Что нужно сделать?")
+                        .font(theme::body(17.0)),
+                );
+            });
+        ui.add_space(8.0);
+        if images_button(ui).clicked() {
+            for relative in pick_images() {
+                insert_image_markdown(ui.ctx(), id, &mut self.programming_text, &relative);
+            }
+        }
+        image_gallery(ui, &self.programming_text);
     }
 
     /// Дела и цели: номер, отметка и текст строки.
@@ -478,14 +664,16 @@ impl App {
             let mut changed = false;
 
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    egui::vec2(26.0, 30.0),
-                    egui::Label::new(
-                        RichText::new(format!("{number}."))
-                            .font(theme::body(15.0))
-                            .color(theme::TEXT_DIM),
-                    )
-                    .halign(egui::Align::RIGHT),
+                ui.allocate_ui_with_layout(
+                    egui::vec2(30.0, 30.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!("{number}."))
+                                .font(theme::body(17.0))
+                                .color(theme::text_dim()),
+                        );
+                    },
                 );
 
                 if checkbox(ui, item.done).clicked() {
@@ -505,7 +693,7 @@ impl App {
                     .min_size(egui::vec2(width, 30.0))
                     .font(theme::body(17.0));
                 if item.done {
-                    field = field.text_color(theme::TEXT_DIM);
+                    field = field.text_color(theme::text_dim());
                 }
                 let response = ui.add(field);
                 underline(ui, &response);
@@ -523,6 +711,7 @@ impl App {
         }
 
         // Новая строка живёт отдельно от списка, пока её не создали Ctrl+Enter.
+        let mut drop_draft = false;
         if let Some(draft) = self
             .task_draft
             .as_mut()
@@ -531,14 +720,16 @@ impl App {
             any = true;
             let number = count + 1;
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    egui::vec2(26.0, 30.0),
-                    egui::Label::new(
-                        RichText::new(format!("{number}."))
-                            .font(theme::body(15.0))
-                            .color(theme::TEXT_DIM),
-                    )
-                    .halign(egui::Align::RIGHT),
+                ui.allocate_ui_with_layout(
+                    egui::vec2(30.0, 30.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!("{number}."))
+                                .font(theme::body(17.0))
+                                .color(theme::text_dim()),
+                        );
+                    },
                 );
                 checkbox(ui, false);
                 ui.add_space(6.0);
@@ -559,15 +750,22 @@ impl App {
                 if focus_draft {
                     response.request_focus();
                 }
+                // Пустая новая строка исчезает, если уйти из неё кликом.
+                if response.lost_focus() && draft.text.trim().is_empty() {
+                    drop_draft = true;
+                }
             });
             ui.add_space(10.0);
+        }
+        if drop_draft {
+            self.task_draft = None;
         }
 
         if !any {
             ui.label(
                 RichText::new("Пока пусто")
                     .font(theme::body(15.0))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         }
     }
@@ -621,17 +819,19 @@ impl App {
             let mut save = false;
             let focus = std::mem::take(&mut self.focus_new);
 
+            // Кнопка «назад» — чуть ниже верхней границы, не впритык.
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if link(ui, "← к заметкам").clicked() {
+                if back_button(ui).clicked() {
                     save = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = egui::Button::new(
                         RichText::new("Сохранить")
                             .font(theme::body(15.0))
-                            .color(theme::BG),
+                            .color(theme::bg()),
                     )
-                    .fill(theme::ACCENT)
+                    .fill(theme::accent())
                     .min_size(egui::vec2(150.0, 38.0));
                     if ui.add(button).clicked() {
                         save = true;
@@ -640,7 +840,7 @@ impl App {
                     ui.label(
                         RichText::new("Ctrl + Enter — готово")
                             .font(theme::body(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 });
             });
@@ -650,7 +850,7 @@ impl App {
                 ui.label(
                     RichText::new(err)
                         .font(theme::body(13.0))
-                        .color(theme::ERROR),
+                        .color(theme::error()),
                 );
                 ui.add_space(10.0);
             }
@@ -673,10 +873,18 @@ impl App {
             if focus {
                 title.request_focus();
             }
-            ui.add_space(14.0);
+            ui.add_space(12.0);
+
+            let body_id = egui::Id::unique("note-body");
+            if images_button(ui).clicked() {
+                for relative in pick_images() {
+                    insert_image_markdown(ui.ctx(), body_id, &mut draft.text, &relative);
+                }
+            }
+            image_gallery(ui, &draft.text);
+            ui.add_space(8.0);
 
             let field_height = (ui.available_height() - 18.0).max(160.0);
-            let body_id = egui::Id::unique("note-body");
             // Enter обрабатываем до TextEdit: иначе маркер списка появляется
             // на кадр позже и курсор успевает мигнуть на старом месте.
             handle_enter(ui, body_id, &mut draft.text);
@@ -685,18 +893,34 @@ impl App {
                 note_layouter(ui, text.as_str(), wrap_width, active_line)
             };
             egui::Frame::NONE
-                .stroke(Stroke::new(1.0, theme::LINE))
+                .stroke(Stroke::new(1.0, theme::line()))
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    auto_close(ui, body_id, &mut draft.text);
-                    ui.add_sized(
-                        egui::vec2(width - 22.0, field_height),
-                        egui::TextEdit::multiline(&mut draft.text)
-                            .id(body_id)
-                            .frame(egui::Frame::NONE)
-                            .layouter(&mut layouter),
-                    );
+                    // Большую заметку можно листать колесом; поле растёт
+                    // по тексту, а высоту ограничивает окно.
+                    egui::ScrollArea::vertical()
+                        .id_salt("note-body-scroll")
+                        .max_height(field_height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            auto_close(ui, body_id, &mut draft.text);
+                            let body_width = ui.available_width();
+                            let body = ui.add(
+                                egui::TextEdit::multiline(&mut draft.text)
+                                    .id(body_id)
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(body_width)
+                                    // Пустое поле остаётся во всю высоту и ловит клик.
+                                    .min_size(egui::vec2(body_width, field_height))
+                                    .layouter(&mut layouter),
+                            );
+                            // Запас снизу: конец длинной заметки можно поднять
+                            // в верхнюю часть окна, но прокрутка не бесконечная.
+                            if body.rect.height() > field_height + 1.0 {
+                                ui.add_space((field_height - 40.0).max(0.0));
+                            }
+                        });
                 });
 
             if save {
@@ -721,66 +945,118 @@ impl App {
                 .filter(|(_, item)| item.section == Section::Notes)
             {
                 any = true;
-                let card = egui::Frame::NONE
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::LINE))
-                    .corner_radius(6.0)
-                    .inner_margin(egui::Margin::same(12))
-                    .show(ui, |ui| {
-                        // Фиксированный квадрат и явная вертикаль: иначе
-                        // карточка центрирует содержимое и ставит текст в строку.
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(NOTE_W - 24.0, NOTE_H - 24.0),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| {
-                                let has_title = !item.title.trim().is_empty();
-                                let title = if has_title {
-                                    item.title.trim()
-                                } else {
-                                    "Без названия"
-                                };
-                                let color = if has_title {
-                                    theme::TEXT
-                                } else {
-                                    theme::TEXT_DIM
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(title).font(theme::body(16.0)).color(color),
-                                    )
-                                    .truncate(),
-                                );
-                                if !item.text.trim().is_empty() {
-                                    ui.add_space(6.0);
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(note_preview(&item.text))
-                                                .font(theme::body(14.0))
-                                                .color(theme::TEXT_DIM),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            },
-                        );
-                    });
+                let (_, rect) = ui.allocate_space(egui::vec2(NOTE_W, NOTE_H));
+                ui.painter().rect_filled(rect, 6.0, theme::surface());
 
-                let rect = card.response.rect;
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(rect.shrink(12.0))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        // Текст заметки не должен вылезать за квадрат карточки.
+                        ui.set_clip_rect(ui.clip_rect().intersect(rect.shrink(12.0)));
+                        ui.set_width(NOTE_W - 24.0);
+                        ui.set_height(NOTE_H - 24.0);
+                        let has_title = !item.title.trim().is_empty();
+                        let title = if has_title {
+                            item.title.trim()
+                        } else {
+                            "Без названия"
+                        };
+                        let color = if has_title {
+                            theme::text()
+                        } else {
+                            theme::text_dim()
+                        };
+                        ui.add_sized(
+                            egui::vec2(NOTE_W - 54.0, 24.0),
+                            egui::Label::new(
+                                RichText::new(title).font(theme::body(16.0)).color(color),
+                            )
+                            .truncate(),
+                        );
+                        if !item.text.trim().is_empty() {
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(note_preview(&item.text))
+                                        .font(theme::body(14.0))
+                                        .color(theme::text_dim()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    },
+                );
+
+                // Реакции — поверх содержимого: иначе подписи перехватывают
+                // правый клик и он не доходит до карточки.
                 let response = ui.interact(
                     rect,
                     ui.scope_id().with(("note", index)),
                     egui::Sense::click(),
                 );
-                if response.hovered() {
+                let dots_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.right() - 36.0, rect.top() + 8.0),
+                    egui::vec2(24.0, 24.0),
+                );
+                let dots = ui.interact(
+                    dots_rect,
+                    ui.scope_id().with(("note-dots", index)),
+                    egui::Sense::click(),
+                );
+                egui::Popup::menu(&dots).show(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
+                    if menu_action(ui, "Скопировать", theme::text(), MenuIcon::Copy) {
+                        ui.ctx().copy_text(note_clipboard_text(item));
+                        copied = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if menu_action(ui, "Удалить", theme::error(), MenuIcon::Delete) {
+                        delete = Some(index);
+                        ui.close();
+                    }
+                });
+
+                let hovered = response.hovered() || dots.hovered();
+                if hovered {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    ui.painter().rect_stroke(
-                        rect,
-                        6.0,
-                        Stroke::new(1.0, theme::TEXT_DIM),
-                        egui::StrokeKind::Inside,
+                }
+                ui.painter().rect_stroke(
+                    rect,
+                    6.0,
+                    Stroke::new(
+                        1.0,
+                        if hovered {
+                            theme::text_dim()
+                        } else {
+                            theme::line()
+                        },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter()
+                    .circle_filled(dots_rect.center(), 12.0, theme::surface_hover());
+                ui.painter().circle_stroke(
+                    dots_rect.center(),
+                    12.0,
+                    Stroke::new(1.0, theme::line()),
+                );
+                let dots_color = if dots.hovered() {
+                    theme::text()
+                } else {
+                    theme::text_dim()
+                };
+                for offset in [-5.0, 0.0, 5.0] {
+                    ui.painter().circle_filled(
+                        dots_rect.center() + egui::vec2(0.0, offset),
+                        1.4,
+                        dots_color,
                     );
                 }
-                if response.clicked() {
+
+                if response.clicked() && !dots.hovered() {
                     open = Some(index);
                 }
                 // Правая кнопка сразу копирует заметку: одним нажатием.
@@ -788,19 +1064,6 @@ impl App {
                     ui.ctx().copy_text(note_clipboard_text(item));
                     copied = true;
                 }
-                response.context_menu(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 4.0);
-                    if menu_action(ui, "Скопировать", theme::TEXT, MenuIcon::Copy) {
-                        ui.ctx().copy_text(note_clipboard_text(item));
-                        copied = true;
-                        ui.close();
-                    }
-                    ui.separator();
-                    if menu_action(ui, "Удалить", theme::ERROR, MenuIcon::Delete) {
-                        delete = Some(index);
-                        ui.close();
-                    }
-                });
             }
         });
 
@@ -818,7 +1081,7 @@ impl App {
             ui.label(
                 RichText::new("Пока пусто")
                     .font(theme::body(15.0))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         }
     }
@@ -890,23 +1153,71 @@ impl App {
         }
     }
 
-    /// Форма дня и список последних дней — это раздел «Сон».
+    /// «Сон»: кнопка новой записи, форма по запросу и список последних дней.
     fn day_form(&mut self, ui: &mut egui::Ui) {
-        field_row(ui, "Настроение", |ui| self.mood_value(ui));
-        ui.add_space(14.0);
-        field_row(ui, "Сон", |ui| self.sleep_value(ui));
-        ui.add_space(14.0);
-        field_row_top(ui, "Сновидения", |ui| self.dream_value(ui));
+        if self.sleep_form {
+            // Ctrl+Enter в описании сна сохраняет запись, но только когда
+            // заполнены остальные поля.
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
+                self.submit_sleep();
+            }
+        }
 
-        ui.add_space(36.0);
-        ui.separator();
-        ui.add_space(18.0);
-        self.save_row(ui);
+        if self.sleep_form {
+            field_row(ui, "Настроение", |ui| self.mood_value(ui));
+            ui.add_space(14.0);
+            field_row(ui, "Сон", |ui| self.sleep_value(ui));
+            ui.add_space(14.0);
+            field_row_top(ui, "Сновидения", |ui| self.dream_value(ui));
 
-        ui.add_space(36.0);
+            ui.add_space(30.0);
+            self.save_row(ui);
+        } else {
+            ui.horizontal(|ui| {
+                let button = egui::Button::new(
+                    RichText::new("Добавить сон")
+                        .font(theme::body(15.0))
+                        .color(theme::text()),
+                )
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0, theme::line()))
+                .corner_radius(4.0)
+                .min_size(egui::vec2(180.0, 38.0));
+                if ui.add(button).clicked() {
+                    // Показываем то, что уже сохранено за сегодня.
+                    self.sleep_edit_date = None;
+                    self.load_day();
+                    self.error = None;
+                    self.sleep_form = true;
+                }
+                if let Some(status) = &self.status {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(status)
+                            .font(theme::body(13.0))
+                            .color(theme::text_dim()),
+                    );
+                }
+            });
+        }
+
+        ui.add_space(28.0);
         ui.separator();
         ui.add_space(14.0);
         self.history(ui);
+    }
+
+    /// Сохраняет сон из формы и закрывает её при успехе.
+    fn submit_sleep(&mut self) {
+        if self.sleep_text.trim().is_empty() {
+            self.error = Some("сон: сначала укажи, сколько часов".to_owned());
+            return;
+        }
+        self.save();
+        if self.error.is_none() {
+            self.sleep_form = false;
+            self.sleep_edit_date = None;
+        }
     }
 
     fn mood_value(&mut self, ui: &mut egui::Ui) {
@@ -930,7 +1241,7 @@ impl App {
             ui.label(
                 RichText::new("часов")
                     .font(theme::body(13.0))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
     }
@@ -942,7 +1253,7 @@ impl App {
                 ui.label(
                     RichText::new("Не помню")
                         .font(theme::body(17.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(12.0);
                 if link(ui, "Помню").clicked() {
@@ -959,7 +1270,7 @@ impl App {
         let dream_id = egui::Id::unique("dream-note");
         ui.horizontal_top(|ui| {
             egui::Frame::NONE
-                .stroke(Stroke::new(1.0, theme::LINE))
+                .stroke(Stroke::new(1.0, theme::line()))
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -984,13 +1295,20 @@ impl App {
             let button = egui::Button::new(
                 RichText::new("Сохранить")
                     .font(theme::body(15.0))
-                    .color(theme::BG),
+                    .color(theme::bg()),
             )
-            .fill(theme::ACCENT)
+            .fill(theme::accent())
             .min_size(egui::vec2(160.0, 38.0));
 
             if ui.add(button).clicked() {
-                self.save();
+                self.submit_sleep();
+            }
+            ui.add_space(12.0);
+            if link(ui, "Отмена").clicked() {
+                self.sleep_edit_date = None;
+                self.load_day();
+                self.error = None;
+                self.sleep_form = false;
             }
 
             if let Some(status) = &self.status {
@@ -998,7 +1316,7 @@ impl App {
                 ui.label(
                     RichText::new(status)
                         .font(theme::body(13.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
         });
@@ -1010,7 +1328,7 @@ impl App {
             ui.label(
                 RichText::new("пока нет записей")
                     .font(theme::body(13.0))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
             return;
         }
@@ -1018,54 +1336,40 @@ impl App {
         let mut ask: Option<NaiveDate> = None;
         let mut confirmed: Option<NaiveDate> = None;
         let mut cancel = false;
+        let mut edit: Option<NaiveDate> = None;
 
         for entry in &self.entries {
             let date = entry.date;
             let pending = self.pending_delete == Some(date);
 
             ui.horizontal(|ui| {
-                ui.add_sized(
-                    egui::vec2(56.0, 26.0),
-                    egui::Label::new(
-                        RichText::new(date.format("%d.%m").to_string())
-                            .font(theme::body(13.0))
-                            .color(theme::TEXT_DIM),
-                    )
-                    .halign(egui::Align::LEFT),
-                );
-                ui.add_sized(
-                    egui::vec2(84.0, 26.0),
-                    egui::Label::new(
-                        RichText::new(metrics(entry))
-                            .font(theme::body(13.0))
-                            .color(theme::TEXT_DIM),
-                    )
-                    .halign(egui::Align::LEFT),
-                );
-
-                // Место под «удалить» занято всегда, иначе заметка дёргается
-                // при каждом наведении.
-                let note_width = (ui.available_width() - DELETE_W).max(60.0);
-                ui.add_sized(
-                    egui::vec2(note_width, 26.0),
-                    egui::Label::new(
-                        RichText::new(&entry.note)
-                            .font(theme::body(15.0))
-                            .color(theme::TEXT),
-                    )
-                    .truncate(),
-                );
-
-                if link(ui, "удалить").clicked() {
-                    ask = Some(date);
-                }
+                let day = date.format("%d.%m").to_string();
+                let numbers = metrics(entry);
+                history_cell(ui, 56.0, &day, 13.0, theme::text_dim(), false);
+                history_cell(ui, 84.0, &numbers, 13.0, theme::text_dim(), false);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if link(ui, "удалить").clicked() {
+                        ask = Some(date);
+                    }
+                    if link(ui, "изменить").clicked() {
+                        edit = Some(date);
+                    }
+                });
             });
 
-            // Подтверждение стоит справа, под ссылкой «удалить»: отвечать там же,
-            // где нажимал, а не искать кнопки в другом конце строки. Прижимаем
-            // его к строке: отступ сетки 12 pt здесь читается как дыра.
+            // Описание — отдельной строкой под датой и часами: у всех
+            // записей оно начинается от одной вертикали.
+            let (text, color) = if entry.note.trim().is_empty() {
+                ("Не помню", theme::text_dim())
+            } else {
+                (entry.note.as_str(), theme::text())
+            };
+            ui.add(
+                egui::Label::new(RichText::new(text).font(theme::body(15.0)).color(color)).wrap(),
+            );
+
             if pending {
-                ui.add_space(-10.0);
+                ui.add_space(2.0);
                 let width = ui.available_width();
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, 18.0),
@@ -1083,13 +1387,13 @@ impl App {
                         ui.label(
                             RichText::new(format!("удалить запись за {}?", date.format("%d.%m")))
                                 .font(theme::body(13.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     },
                 );
             }
 
-            ui.add_space(6.0);
+            ui.add_space(10.0);
         }
 
         if cancel {
@@ -1101,6 +1405,9 @@ impl App {
         if let Some(date) = confirmed {
             self.delete_day(date);
         }
+        if let Some(date) = edit {
+            self.open_sleep(date);
+        }
     }
 
     /// Удаляет запись за день. Восстановить её будет нечем.
@@ -1108,6 +1415,10 @@ impl App {
         match db::delete(&self.conn, date) {
             Ok(_) => {
                 self.pending_delete = None;
+                if self.sleep_edit_date == Some(date) {
+                    self.sleep_form = false;
+                    self.sleep_edit_date = None;
+                }
                 if date == self.date {
                     self.load_day();
                 }
@@ -1119,13 +1430,181 @@ impl App {
     }
 }
 
+/// Папка вложений рядом с базой: `%APPDATA%\Opora\images`.
+fn images_dir() -> Option<PathBuf> {
+    let dir = db::default_path().ok()?.parent()?.join("images");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// Копирует выбранную картинку к себе и возвращает путь для markdown.
+fn copy_image(source: &Path) -> Option<String> {
+    let dir = images_dir()?;
+    let ext = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let name = format!("{stamp}.{ext}");
+    std::fs::copy(source, dir.join(&name)).ok()?;
+    Some(format!("images/{name}"))
+}
+
+/// Путь из markdown: относительный считается от папки данных OPORA.
+fn resolve_image(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        Some(path.to_owned())
+    } else {
+        Some(db::default_path().ok()?.parent()?.join(path))
+    }
+}
+
+fn image_uri(path: &Path) -> String {
+    format!("file:///{}", path.display().to_string().replace('\\', "/"))
+}
+
+/// Все картинки из текста в порядке появления: `![alt](path)`.
+fn markdown_images(text: &str) -> Vec<(String, String)> {
+    let mut images = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("![") {
+        let after = &rest[start + 2..];
+        let Some(alt_end) = after.find("](") else {
+            break;
+        };
+        let alt = &after[..alt_end];
+        let after_alt = &after[alt_end + 2..];
+        let Some(close) = after_alt.find(')') else {
+            break;
+        };
+        let path = &after_alt[..close];
+        if !alt.contains('\n') && !path.contains('\n') && !path.trim().is_empty() {
+            images.push((alt.to_owned(), path.to_owned()));
+        }
+        rest = &after_alt[close + 1..];
+    }
+    images
+}
+
+/// Вставляет markdown-ссылку на картинку под курсор.
+fn insert_image_markdown(ctx: &egui::Context, id: egui::Id, text: &mut String, relative: &str) {
+    let state = egui::TextEdit::load_state(ctx, id);
+    let chars: Vec<char> = text.chars().collect();
+    let cursor = state
+        .as_ref()
+        .and_then(|state| state.cursor.char_range())
+        .map_or(chars.len(), |range| range.primary.index.0.min(chars.len()));
+    let at_line_start = cursor == 0 || chars.get(cursor - 1) == Some(&'\n');
+    let mut insert = String::new();
+    if !at_line_start {
+        insert.push('\n');
+    }
+    insert.push_str("![картинка](");
+    insert.push_str(relative);
+    insert.push_str(")\n");
+    let inserted = insert.chars().count();
+    let mut new_chars = chars;
+    new_chars.splice(cursor..cursor, insert.chars());
+    *text = new_chars.into_iter().collect();
+    if let Some(mut state) = state {
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(cursor + inserted),
+            )));
+        state.store(ctx, id);
+    }
+}
+
+/// Кнопка выбора картинок; результат — относительные пути.
+fn pick_images() -> Vec<String> {
+    let Some(paths) = rfd::FileDialog::new()
+        .add_filter("Изображения", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+        .pick_files()
+    else {
+        return Vec::new();
+    };
+    paths.iter().filter_map(|path| copy_image(path)).collect()
+}
+
+/// Превью картинок из текста — под полем ввода.
+fn image_gallery(ui: &mut egui::Ui, text: &str) {
+    let images = markdown_images(text);
+    if images.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    egui::ScrollArea::horizontal()
+        .id_salt("attached-images")
+        .max_height(104.0)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (alt, path) in images {
+                    let Some(full) = resolve_image(&path) else {
+                        continue;
+                    };
+                    ui.add(
+                        egui::Image::new(image_uri(&full))
+                            .max_height(96.0)
+                            .max_width(160.0)
+                            .corner_radius(4.0),
+                    )
+                    .on_hover_text(alt);
+                }
+            });
+        });
+}
+
+fn images_button(ui: &mut egui::Ui) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            RichText::new("+ Картинка")
+                .font(theme::body(13.0))
+                .color(theme::text_dim()),
+        )
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::line()))
+        .corner_radius(4.0)
+        .min_size(egui::vec2(112.0, 30.0)),
+    )
+}
+
+/// Ячейка строки истории: фиксированная ширина и текст от левого края,
+/// чтобы колонки не съезжали от длины содержимого.
+fn history_cell(
+    ui: &mut egui::Ui,
+    width: f32,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+    truncate: bool,
+) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 26.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let mut label =
+                egui::Label::new(RichText::new(text).font(theme::body(size)).color(color));
+            if truncate {
+                label = label.truncate();
+            }
+            ui.add(label);
+        },
+    );
+}
+
 /// Линия под полем — вместо рамки, как строка в бумажном дневнике.
 /// В фокусе она акцентная: видно, куда встал курсор.
 fn underline(ui: &egui::Ui, response: &egui::Response) {
     let (width, color) = if response.has_focus() {
-        (1.5, theme::ACCENT)
+        (1.5, theme::accent())
     } else {
-        (1.0, theme::LINE)
+        (1.0, theme::line())
     };
     let rect = response.rect;
     ui.painter().line_segment(
@@ -1136,34 +1615,34 @@ fn underline(ui: &egui::Ui, response: &egui::Response) {
 
 /// Кнопка «сделано»: залитый квадрат с галочкой, а не пустые скобки.
 fn checkbox(ui: &mut egui::Ui, done: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let box_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
+    let box_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(22.0, 22.0));
     let painter = ui.painter();
     if done {
-        painter.rect_filled(box_rect, 5.0, theme::ACCENT);
+        painter.rect_filled(box_rect, 6.0, theme::accent());
         painter.add(egui::Shape::line(
             vec![
-                egui::pos2(box_rect.left() + 4.5, box_rect.center().y + 0.5),
-                egui::pos2(box_rect.center().x - 0.5, box_rect.bottom() - 4.5),
-                egui::pos2(box_rect.right() - 4.0, box_rect.top() + 4.8),
+                egui::pos2(box_rect.left() + 5.5, box_rect.center().y + 0.5),
+                egui::pos2(box_rect.center().x - 0.5, box_rect.bottom() - 5.5),
+                egui::pos2(box_rect.right() - 5.0, box_rect.top() + 5.8),
             ],
-            Stroke::new(1.8, theme::BG),
+            Stroke::new(2.0, theme::bg()),
         ));
     } else {
         let (fill, border) = if response.hovered() {
-            (theme::SURFACE_HOVER, theme::TEXT_DIM)
+            (theme::surface_hover(), theme::text_dim())
         } else {
-            (theme::SURFACE, theme::LINE)
+            (theme::surface(), theme::line())
         };
-        painter.rect_filled(box_rect, 5.0, fill);
+        painter.rect_filled(box_rect, 6.0, fill);
         painter.rect_stroke(
             box_rect,
-            5.0,
-            Stroke::new(1.2, border),
+            6.0,
+            Stroke::new(1.3, border),
             egui::StrokeKind::Inside,
         );
     }
@@ -1175,9 +1654,9 @@ fn checkbox(ui: &mut egui::Ui, done: bool) -> egui::Response {
 fn new_entry_icon(ui: &mut egui::Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
     let color = if response.hovered() {
-        theme::TEXT
+        theme::text()
     } else {
-        theme::TEXT_DIM
+        theme::text_dim()
     };
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1227,7 +1706,7 @@ fn section_icon(painter: &egui::Painter, rect: egui::Rect, section: Section, col
             painter.circle_filled(
                 rect.center() + egui::vec2(radius * 0.55, -radius * 0.45),
                 radius * 0.85,
-                theme::BG,
+                theme::bg(),
             );
         }
         Section::Notes => {
@@ -1264,6 +1743,27 @@ fn section_icon(painter: &egui::Painter, rect: egui::Rect, section: Section, col
             painter.circle_stroke(rect.center(), rect.width() * 0.24, stroke);
             painter.circle_filled(rect.center(), 1.7, color);
         }
+        Section::Programming => {
+            let center = rect.center();
+            let size = rect.width() * 0.26;
+            for sign in [-1.0_f32, 1.0] {
+                painter.add(egui::Shape::line(
+                    vec![
+                        center + egui::vec2(sign * size * 0.7, -size),
+                        center + egui::vec2(sign * size * 1.5, 0.0),
+                        center + egui::vec2(sign * size * 0.7, size),
+                    ],
+                    Stroke::new(1.5, color),
+                ));
+            }
+            painter.line_segment(
+                [
+                    center + egui::vec2(size * 0.25, -size * 1.1),
+                    center + egui::vec2(-size * 0.25, size * 1.1),
+                ],
+                Stroke::new(1.2, color),
+            );
+        }
         Section::Settings => {
             let center = rect.center();
             let radius = rect.width() * 0.28;
@@ -1284,13 +1784,32 @@ fn section_icon(painter: &egui::Painter, rect: egui::Rect, section: Section, col
     }
 }
 
+/// Кнопка «назад»: рамка и стрелка влево, как в браузере.
+fn back_button(ui: &mut egui::Ui) -> egui::Response {
+    let response = ui.add(
+        egui::Button::new(
+            RichText::new("← К заметкам")
+                .font(theme::body(13.0))
+                .color(theme::text_dim()),
+        )
+        .fill(theme::surface())
+        .stroke(Stroke::new(1.0, theme::line()))
+        .corner_radius(4.0)
+        .min_size(egui::vec2(132.0, 32.0)),
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
 /// Текстовая ссылка: без рамки, с линией под курсором.
 fn link(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let response = ui.add(
         egui::Button::new(
             RichText::new(text)
                 .font(theme::body(13.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         )
         .frame(false),
     );
@@ -1299,7 +1818,7 @@ fn link(ui: &mut egui::Ui, text: &str) -> egui::Response {
         let rect = response.rect;
         ui.painter().line_segment(
             [rect.left_bottom(), rect.right_bottom()],
-            Stroke::new(1.0, theme::TEXT_DIM),
+            Stroke::new(1.0, theme::text_dim()),
         );
     }
     response
@@ -1330,8 +1849,8 @@ fn menu_action(ui: &mut egui::Ui, label: &str, color: egui::Color32, icon: MenuI
     let background = if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         ui.painter()
-            .rect_filled(rect.shrink(2.0), 4.0, theme::SURFACE_HOVER);
-        theme::SURFACE_HOVER
+            .rect_filled(rect.shrink(2.0), 4.0, theme::surface_hover());
+        theme::surface_hover()
     } else {
         ui.visuals().window_fill
     };
@@ -1491,18 +2010,19 @@ fn list_prefix(line: &str) -> Option<ListPrefix> {
 
 /// Enter на строке списка продолжает его: «1.» → «2.», «-» → «-».
 /// На пустом пункте Enter убирает маркер и оставляет пустую строку.
-fn continue_list(text: &mut String, ctx: &egui::Context, id: egui::Id) {
+/// Возвращает true, если на новой строке появился маркер.
+fn continue_list(text: &mut String, ctx: &egui::Context, id: egui::Id) -> bool {
     let Some(mut state) = egui::TextEdit::load_state(ctx, id) else {
-        return;
+        return false;
     };
     let Some(range) = state.cursor.char_range() else {
-        return;
+        return false;
     };
     let cursor = range.primary.index.0;
     let chars: Vec<char> = text.chars().collect();
     // Курсор должен стоять сразу после только что вставленного перевода строки.
     if cursor == 0 || chars.get(cursor - 1) != Some(&'\n') {
-        return;
+        return false;
     }
 
     let prev_end = cursor - 1;
@@ -1512,7 +2032,7 @@ fn continue_list(text: &mut String, ctx: &egui::Context, id: egui::Id) {
         .map_or(0, |i| i + 1);
     let prev: String = chars[prev_start..prev_end].iter().collect();
     let Some(prefix) = list_prefix(&prev) else {
-        return;
+        return false;
     };
 
     if prefix.content_empty {
@@ -1526,7 +2046,7 @@ fn continue_list(text: &mut String, ctx: &egui::Context, id: egui::Id) {
                 egui::text::CCursor::new(prev_start),
             )));
         state.store(ctx, id);
-        return;
+        return false;
     }
 
     let marker = match prefix.marker {
@@ -1547,10 +2067,62 @@ fn continue_list(text: &mut String, ctx: &egui::Context, id: egui::Id) {
             egui::text::CCursor::new(new_cursor),
         )));
     state.store(ctx, id);
+    true
+}
+
+/// Новый пункт вклинился в нумерацию: все следующие пункты того же
+/// уровня становятся на единицу больше.
+fn shift_numbers_after(text: &mut String, ctx: &egui::Context, id: egui::Id) {
+    let Some(state) = egui::TextEdit::load_state(ctx, id) else {
+        return;
+    };
+    let Some(range) = state.cursor.char_range() else {
+        return;
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let cursor = range.primary.index.0.min(chars.len());
+    let line_start = chars[..cursor]
+        .iter()
+        .rposition(|&c| c == '\n')
+        .map_or(0, |i| i + 1);
+    let line_end = chars[cursor..]
+        .iter()
+        .position(|&c| c == '\n')
+        .map_or(chars.len(), |i| cursor + i);
+    let line: String = chars[line_start..line_end].iter().collect();
+    let Some(prefix) = list_prefix(&line) else {
+        return;
+    };
+    if !matches!(prefix.marker, ListMarker::Number { .. }) {
+        return;
+    }
+
+    let indent = prefix.indent.clone();
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let line_index = text.chars().take(line_start).filter(|c| *c == '\n').count();
+
+    for next in lines.iter_mut().skip(line_index + 1) {
+        let Some(next_prefix) = list_prefix(next) else {
+            break;
+        };
+        if next_prefix.indent.len() < indent.len() {
+            break;
+        }
+        if next_prefix.indent != indent {
+            // Вложенный уровень живёт своей нумерацией.
+            continue;
+        }
+        let ListMarker::Number { value, digits } = next_prefix.marker else {
+            break;
+        };
+        let start = next_prefix.indent.len();
+        next.replace_range(start..start + digits, &(value + 1).to_string());
+    }
+    *text = lines.join("\n");
 }
 
 fn text_width(ui: &egui::Ui, text: &str, font: egui::FontId) -> f32 {
-    let job = egui::text::LayoutJob::simple(text.to_owned(), font, theme::TEXT, f32::INFINITY);
+    let job = egui::text::LayoutJob::simple(text.to_owned(), font, theme::text(), f32::INFINITY);
     ui.fonts_mut(|fonts| fonts.layout_job(job).rect.width())
 }
 
@@ -1598,6 +2170,9 @@ fn cursor_line(ctx: &egui::Context, id: egui::Id, text: &str) -> Option<usize> {
     Some(text.chars().take(cursor).filter(|c| *c == '\n').count())
 }
 
+/// Перенос строки чуть правее её начала: видно, что это продолжение.
+const WRAP_INDENT: f32 = 14.0;
+
 /// Раскладка заметки: заголовки, горизонтальные линии и висячий отступ списков.
 fn note_layouter(
     ui: &egui::Ui,
@@ -1606,7 +2181,7 @@ fn note_layouter(
     active_line: Option<usize>,
 ) -> std::sync::Arc<egui::Galley> {
     let font = theme::body(17.0);
-    let color = theme::TEXT;
+    let color = theme::text();
     let mut galleys = Vec::new();
 
     for (index, line) in text.split('\n').enumerate() {
@@ -1636,8 +2211,8 @@ fn note_layouter(
             let natural = text_width(ui, line, font.clone());
             let gaps = line.chars().count().saturating_sub(1).max(1) as f32;
             let extra = ((wrap_width - natural) / gaps).max(0.0);
-            let mut format = egui::text::TextFormat::simple(font.clone(), theme::BG);
-            format.strikethrough = Stroke::new(1.0, theme::LINE);
+            let mut format = egui::text::TextFormat::simple(font.clone(), theme::bg());
+            format.strikethrough = Stroke::new(1.0, theme::line());
             format.line_height = Some(20.0);
             format.extra_letter_spacing = extra;
 
@@ -1652,10 +2227,22 @@ fn note_layouter(
 
         let prefix = prefix_end(line);
         if prefix == 0 {
+            let width = (wrap_width - WRAP_INDENT).max(1.0);
             let mut job =
-                egui::text::LayoutJob::simple(line.to_owned(), font.clone(), color, wrap_width);
+                egui::text::LayoutJob::simple(line.to_owned(), font.clone(), color, width);
             job.keep_trailing_whitespace = true;
-            let galley = (*ui.fonts_mut(|fonts| fonts.layout_job(job))).clone();
+            let mut galley = (*ui.fonts_mut(|fonts| fonts.layout_job(job))).clone();
+            for placed in galley.rows.iter_mut().skip(1) {
+                let Some(first) = placed
+                    .row
+                    .glyphs
+                    .iter()
+                    .position(|glyph| !glyph.chr.is_whitespace())
+                else {
+                    continue;
+                };
+                placed.pos.x = WRAP_INDENT - placed.row.glyphs[first].pos.x;
+            }
             galleys.push(std::sync::Arc::new(galley));
             continue;
         }
@@ -1667,10 +2254,10 @@ fn note_layouter(
         let line_height = is_list.then_some(26.0);
         let prefix_text = &line[..prefix];
         let prefix_chars = prefix_text.chars().count();
-        let marker_color = if is_list { theme::TEXT_DIM } else { color };
+        let marker_color = if is_list { theme::text_dim() } else { color };
         let measured = text_width(ui, prefix_text, font.clone());
         let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = (wrap_width - measured).max(1.0);
+        job.wrap.max_width = (wrap_width - measured - WRAP_INDENT).max(1.0);
         job.keep_trailing_whitespace = true;
         let mut marker_format = egui::text::TextFormat::simple(font.clone(), marker_color);
         marker_format.line_height = line_height;
@@ -1696,7 +2283,7 @@ fn note_layouter(
             else {
                 continue;
             };
-            placed.pos.x = indent - placed.row.glyphs[first].pos.x;
+            placed.pos.x = indent + WRAP_INDENT - placed.row.glyphs[first].pos.x;
         }
         galleys.push(std::sync::Arc::new(galley));
     }
@@ -1775,7 +2362,9 @@ fn handle_enter(ui: &mut egui::Ui, id: egui::Id, text: &mut String) {
         // Мягкий перенос с отступом до текста пункта.
         soft_line_indent(ui, id, text);
     } else {
-        continue_list(text, ui.ctx(), id);
+        if continue_list(text, ui.ctx(), id) {
+            shift_numbers_after(text, ui.ctx(), id);
+        }
         if at_line_end {
             gap_after_heading(text, ui.ctx(), id);
         }
@@ -1952,17 +2541,29 @@ fn auto_close(ui: &mut egui::Ui, id: egui::Id, text: &mut String) {
             return;
         };
         let chars: Vec<char> = text.chars().collect();
-        let mut new_chars = Vec::with_capacity(chars.len() + 2);
+        let mut new_chars = Vec::with_capacity(chars.len() + 3);
         new_chars.extend_from_slice(&chars[..start]);
         new_chars.push(open);
         new_chars.extend_from_slice(&chars[start..end]);
         new_chars.push(close);
+        // После закрывающей — пробел, чтобы курсор встал за словом с отступом.
+        // Внутри слова и перед уже стоящим пробелом второй не добавляем.
+        let next = chars.get(end).copied();
+        let added_space = next.is_none_or(|ch| !ch.is_alphanumeric() && ch != ' ');
+        if added_space {
+            new_chars.push(' ');
+        }
         new_chars.extend_from_slice(&chars[end..]);
         *text = new_chars.into_iter().collect();
+        let cursor = if next.is_some_and(|ch| ch.is_alphanumeric()) {
+            end + 2
+        } else {
+            end + 3
+        };
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(end + 2),
+                egui::text::CCursor::new(cursor),
             )));
         state.store(ui.ctx(), id);
         return;
@@ -2061,10 +2662,10 @@ fn auto_close(ui: &mut egui::Ui, id: egui::Id, text: &mut String) {
 const COLUMN: f32 = 620.0;
 /// Ширина левой навигации: по самой длинной подписи, без запаса справа.
 const NAV_W: f32 = 64.0;
-/// Высота пункта навигации: значок сверху, подпись снизу.
-const NAV_ITEM_H: f32 = 56.0;
+/// Высота пункта навигации: крупный значок сверху, подпись снизу.
+const NAV_ITEM_H: f32 = 62.0;
 /// Просвет между пунктами: подписи не должны слипаться.
-const NAV_GAP: f32 = 28.0;
+const NAV_GAP: f32 = 26.0;
 /// Поля окна: слева меньше, чтобы значки стояли ближе к краю.
 const WINDOW_MARGIN: egui::Margin = egui::Margin {
     left: 20,
@@ -2073,13 +2674,10 @@ const WINDOW_MARGIN: egui::Margin = egui::Margin {
     bottom: 32,
 };
 /// Заметка — квадрат: сторона и внутренние отступы.
-const NOTE_W: f32 = 186.0;
-const NOTE_H: f32 = 186.0;
+const NOTE_W: f32 = 220.0;
+const NOTE_H: f32 = 220.0;
 /// Ширина колонки подписей — по ней выровнены все строки формы.
 const LABEL_W: f32 = 110.0;
-/// Место под ссылку «удалить» в строке списка.
-const DELETE_W: f32 = 64.0;
-
 /// Строка формы: подпись фиксированной ширины, поле занимает остаток колонки.
 fn field_row(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
@@ -2089,7 +2687,7 @@ fn field_row(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui)
             Align2::LEFT_CENTER,
             caption,
             theme::body(13.0),
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
         field(ui);
     });
@@ -2104,7 +2702,7 @@ fn field_row_top(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui:
             Align2::LEFT_CENTER,
             caption,
             theme::body(13.0),
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
         field(ui);
     });
@@ -2121,18 +2719,18 @@ fn mood_ruler(ui: &mut egui::Ui, mood: &mut u8) {
             let selected = *mood == value;
             if selected {
                 ui.painter()
-                    .rect_filled(rect.shrink(1.0), 4.0, theme::ACCENT);
+                    .rect_filled(rect.shrink(1.0), 4.0, theme::accent());
             } else if response.hovered() {
                 ui.painter()
-                    .rect_filled(rect.shrink(1.0), 4.0, theme::SURFACE);
+                    .rect_filled(rect.shrink(1.0), 4.0, theme::surface());
             }
 
             let color = if selected {
-                theme::BG
+                theme::bg()
             } else if response.hovered() {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             };
             ui.painter().text(
                 rect.center(),
@@ -2207,15 +2805,17 @@ impl eframe::App for App {
                 .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
 
+        self.handle_tab_shortcuts(ui.ctx());
         self.show_toast(ui.ctx());
 
         egui::Frame::NONE
-            .fill(theme::BG)
+            .fill(theme::bg())
             .inner_margin(WINDOW_MARGIN)
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     self.nav(ui);
-                    ui.add_space(10.0);
+                    // Линия ближе к навигации, но не задевает подписи.
+                    ui.add_space(6.0);
                     ui.separator();
                     ui.add_space(10.0);
 
@@ -2261,6 +2861,9 @@ mod tests {
             mood: 5,
             note: String::new(),
             dream_unknown: false,
+            sleep_form: false,
+            sleep_edit_date: None,
+            programming_text: String::new(),
             note_draft: None,
             task_draft: None,
             status: None,
@@ -2531,7 +3134,7 @@ mod tests {
     }
 
     #[test]
-    fn list_wraps_align_with_text_not_marker() {
+    fn list_wraps_indent_continuation() {
         let mut galley = None;
         egui::__run_test_ui(|ui| {
             galley = Some(note_layouter(
@@ -2553,8 +3156,34 @@ mod tests {
         let wrapped_x = row.pos.x + first.pos.x;
         assert!(text_x > 5.0, "маркер должен занимать место: {text_x}");
         assert!(
-            (text_x - wrapped_x).abs() < 1.0,
-            "перенос {wrapped_x} должен совпасть с текстом {text_x}"
+            (wrapped_x - (text_x + WRAP_INDENT)).abs() < 1.0,
+            "перенос {wrapped_x} должен быть правее текста {text_x}"
+        );
+    }
+
+    #[test]
+    fn plain_wrap_is_indented() {
+        let mut galley = None;
+        egui::__run_test_ui(|ui| {
+            galley = Some(note_layouter(
+                ui,
+                "Очень длинная обычная строка без списка, которая точно должна перенестись на следующую строку и продолжиться с небольшим отступом.",
+                260.0,
+                None,
+            ));
+        });
+        let galley = galley.unwrap();
+        assert!(galley.rows.len() >= 2, "строка должна перенестись");
+        let row = &galley.rows[1];
+        let first = row
+            .glyphs
+            .iter()
+            .find(|glyph| !glyph.chr.is_whitespace())
+            .unwrap();
+        let x = row.pos.x + first.pos.x;
+        assert!(
+            (x - WRAP_INDENT).abs() < 1.0,
+            "перенос должен начинаться с отступа {WRAP_INDENT}, а не {x}"
         );
     }
 
@@ -2607,9 +3236,10 @@ mod tests {
             text
         }
 
-        assert_eq!(wrap("текст", 0, 5, "("), "(текст)");
+        assert_eq!(wrap("текст", 0, 5, "("), "(текст) ");
         assert_eq!(wrap("текст", 1, 4, ")"), "т(екс)т");
-        assert_eq!(wrap("текст", 0, 5, "\""), "\"текст\"");
+        assert_eq!(wrap("текст", 0, 5, "\""), "\"текст\" ");
+        assert_eq!(wrap("текст дальше", 0, 5, "("), "(текст) дальше");
     }
 
     #[test]
@@ -2827,6 +3457,223 @@ mod tests {
         let (text, cursor) = run_enter("1. пункт", "1. пункт".chars().count());
         assert_eq!(text, "1. пункт\n2. ");
         assert_eq!(cursor, text.chars().count());
+    }
+
+    #[test]
+    fn new_item_renumbers_the_following_items() {
+        let text = "1. а\n2. б\n3. в\n4. г";
+        let cursor = "1. а\n2. б\n3. в".chars().count();
+        let (text, _) = run_enter(text, cursor);
+        assert_eq!(text, "1. а\n2. б\n3. в\n4. \n5. г");
+    }
+
+    #[test]
+    fn nested_item_does_not_break_renumbering() {
+        let text = "1. а\n2. б\n   - под\n3. в";
+        let cursor = "1. а\n2. б".chars().count();
+        let (text, _) = run_enter(text, cursor);
+        assert_eq!(text, "1. а\n2. б\n3. \n   - под\n4. в");
+    }
+
+    #[test]
+    fn last_item_just_adds_the_next_number() {
+        let (text, _) = run_enter("1. а\n2. б", "1. а\n2. б".chars().count());
+        assert_eq!(text, "1. а\n2. б\n3. ");
+    }
+
+    #[test]
+    fn sleep_entry_can_be_edited_by_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opora.db");
+        let mut app = test_app(&path);
+        let past = app.date.checked_sub_days(chrono::Days::new(3)).unwrap();
+        let entry = Entry::new(past, Some(6.0), 4, "старый сон").unwrap();
+        db::save(&app.conn, &entry).unwrap();
+
+        app.open_sleep(past);
+        assert_eq!(app.form_date(), past);
+        assert_eq!(app.sleep_text, "6");
+        assert_eq!(app.note, "старый сон");
+
+        app.note = "новый текст".to_owned();
+        app.submit_sleep();
+        assert!(!app.sleep_form);
+        assert_eq!(app.form_date(), app.date);
+
+        let updated = db::load(&app.conn, past).unwrap().unwrap();
+        assert_eq!(updated.sleep_hours, Some(6.0));
+        assert_eq!(updated.mood, 4);
+        assert_eq!(updated.note, "новый текст");
+    }
+
+    #[test]
+    fn sleep_needs_hours_before_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opora.db");
+        let mut app = test_app(&path);
+        app.section = Section::Sleep;
+        app.sleep_form = true;
+        app.note = "поле и река".to_owned();
+
+        app.submit_sleep();
+        assert!(app.error.is_some(), "без часов сохранять нельзя");
+        assert!(app.sleep_form);
+
+        app.error = None;
+        app.sleep_text = "7,5".to_owned();
+        app.submit_sleep();
+        assert!(app.error.is_none());
+        assert!(!app.sleep_form, "после сохранения форма закрывается");
+
+        let entry = db::load(&app.conn, app.date).unwrap().unwrap();
+        assert_eq!(entry.sleep_hours, Some(7.5));
+        assert_eq!(entry.note, "поле и река");
+    }
+
+    #[test]
+    fn dots_click_opens_menu_without_opening_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opora.db");
+        let mut app = test_app(&path);
+        app.items.push(Item {
+            id: 1,
+            section: Section::Notes,
+            title: "Тест".to_owned(),
+            text: "текст заметки".to_owned(),
+            done: false,
+        });
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.notes_grid(ui),
+        );
+        output.drop_without_applying_deltas();
+
+        // Точки стоят справа в верхней строке квадрата заметки.
+        let dots = egui::pos2(NOTE_W - 20.0, 24.0);
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(dots),
+                egui::Event::PointerButton {
+                    pos: dots,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: dots,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.notes_grid(ui));
+        output.drop_without_applying_deltas();
+
+        assert!(
+            app.note_draft.is_none(),
+            "точки не должны открывать заметку"
+        );
+        assert!(egui::Popup::is_any_open(&ctx), "меню должно открыться");
+    }
+
+    #[test]
+    fn right_click_on_note_text_copies_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opora.db");
+        let mut app = test_app(&path);
+        app.items.push(Item {
+            id: 1,
+            section: Section::Notes,
+            title: "Тест".to_owned(),
+            text: "текст заметки".to_owned(),
+            done: false,
+        });
+
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.notes_grid(ui),
+        );
+        output.drop_without_applying_deltas();
+
+        // Клик по названию заметки, а не по пустому месту карточки.
+        let pos = egui::pos2(40.0, 24.0);
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.notes_grid(ui));
+        let copied = output.platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyText(text) if text.contains("текст заметки"))
+        });
+        assert!(copied, "правый клик по тексту должен копировать заметку");
+        assert!(app.note_draft.is_none(), "правый клик не открывает заметку");
+    }
+
+    #[test]
+    fn parses_markdown_images() {
+        let images = markdown_images("до ![кошка](images/a.png) после\n![x](images/b.jpg)");
+        assert_eq!(
+            images,
+            vec![
+                ("кошка".to_owned(), "images/a.png".to_owned()),
+                ("x".to_owned(), "images/b.jpg".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn image_markdown_is_inserted_at_cursor() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let mut text = "заметка".to_owned();
+        let id = egui::Id::unique("image-insert");
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let response = ui.add(egui::TextEdit::multiline(&mut text).id(id));
+            response.request_focus();
+        });
+        output.drop_without_applying_deltas();
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+        let end = text.chars().count();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(end),
+            )));
+        state.store(&ctx, id);
+
+        insert_image_markdown(&ctx, id, &mut text, "images/a.png");
+        assert_eq!(text, "заметка\n![картинка](images/a.png)\n");
     }
 
     #[test]
