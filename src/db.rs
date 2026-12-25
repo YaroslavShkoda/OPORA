@@ -155,6 +155,20 @@ pub fn recent(conn: &Connection, limit: usize) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// Все записи по дням, старые сверху — для выжимки помощника.
+pub fn all_entries(conn: &Connection) -> Result<Vec<Entry>> {
+    let mut stmt = conn.prepare(
+        "SELECT date, sleep_hours, mood, COALESCE(note, '') FROM entries ORDER BY date ASC",
+    )?;
+    let rows = stmt.query_map([], row_columns)?;
+
+    let mut entries = Vec::new();
+    for row in rows {
+        entries.push(entry_from_columns(row?)?);
+    }
+    Ok(entries)
+}
+
 /// Все заметки, дела и цели в порядке создания.
 pub fn items(conn: &Connection) -> Result<Vec<StoredItem>> {
     let mut stmt = conn.prepare(

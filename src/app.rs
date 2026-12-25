@@ -5,7 +5,7 @@ use opora::entry::{self, Entry};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
-use crate::theme;
+use crate::{assistant, terminal, theme};
 
 const MONTHS: [&str; 12] = [
     "января",
@@ -31,12 +31,15 @@ enum Section {
     Goals,
     /// Задумка на будущее: раздел пока пустой.
     Programming,
+    /// Встроенный терминал с ИИ-помощником opencode.
+    Assistant,
     /// Пока пустой раздел: появится позже, но место в навигации уже есть.
     Settings,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
+        Section::Assistant,
         Section::Notes,
         Section::Sleep,
         Section::Tasks,
@@ -51,6 +54,7 @@ impl Section {
             Section::Tasks => "Дела",
             Section::Goals => "Цели",
             Section::Programming => "Dev",
+            Section::Assistant => "Помощник",
             Section::Settings => "Настройки",
         }
     }
@@ -63,6 +67,7 @@ impl Section {
             Section::Tasks => "tasks",
             Section::Goals => "goals",
             Section::Programming => "programming",
+            Section::Assistant => "assistant",
             Section::Settings => "settings",
         }
     }
@@ -151,6 +156,12 @@ pub struct App {
     frames: u32,
     /// Множитель масштаба, дающий BASE_SCALE при системном масштабе (BASE_SCALE / native ppp).
     zoom_base: Option<f32>,
+    /// Живая сессия встроенного терминала помощника.
+    terminal: Option<terminal::TerminalSession>,
+    /// Ошибка запуска помощника (opencode не найден и т.п.).
+    terminal_error: Option<String>,
+    /// Открыто ли окно «Справка» в разделе «Помощник».
+    assistant_help: bool,
 }
 
 impl App {
@@ -186,6 +197,9 @@ impl App {
             focus_new: false,
             frames: 0,
             zoom_base: None,
+            terminal: None,
+            terminal_error: None,
+            assistant_help: false,
         };
         app.load_day();
         app.reload_entries();
@@ -332,7 +346,9 @@ impl App {
                     .task_draft
                     .as_ref()
                     .is_some_and(|draft| draft.section == self.section),
-                Section::Sleep | Section::Programming | Section::Settings => false,
+                Section::Sleep | Section::Programming | Section::Assistant | Section::Settings => {
+                    false
+                }
             };
             if matches!(
                 self.section,
@@ -361,7 +377,7 @@ impl App {
                         text: String::new(),
                     });
                 }
-                Section::Sleep | Section::Programming | Section::Settings => {}
+                Section::Sleep | Section::Programming | Section::Assistant | Section::Settings => {}
             }
             self.focus_new = true;
         }
@@ -369,19 +385,36 @@ impl App {
 
     /// Разделы слева, вертикально: значок и подпись.
     fn nav(&mut self, ui: &mut egui::Ui) {
-        ui.allocate_ui(egui::vec2(NAV_W, ui.available_height()), |ui| {
-            ui.vertical(|ui| {
-                ui.add_space(8.0);
-                for section in Section::ALL {
-                    self.nav_item(ui, section);
-                    ui.add_space(NAV_GAP);
-                }
-                // Настройки — отдельно, у нижнего края панели.
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    ui.add_space(8.0);
-                    self.nav_item(ui, Section::Settings);
-                });
+        let (area, _) = ui.allocate_exact_size(
+            egui::vec2(NAV_W, ui.available_height()),
+            egui::Sense::hover(),
+        );
+        let count = Section::ALL.len() as f32;
+        const PAD: f32 = 8.0;
+        // Зазор один для всех пунктов: на высоком окне родной NAV_GAP,
+        // на низком сжимается, чтобы значки и подписи не наезжали друг на друга.
+        let free = area.height() - PAD * 2.0 - NAV_ITEM_H * (count + 1.0);
+        let gap = (free / count).clamp(6.0, NAV_GAP);
+
+        for (index, section) in Section::ALL.into_iter().enumerate() {
+            let y = area.top() + PAD + index as f32 * (NAV_ITEM_H + gap);
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(area.left(), y),
+                egui::vec2(NAV_W, NAV_ITEM_H),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                self.nav_item(ui, section);
             });
+        }
+
+        // Настройки — отдельно, у нижнего края панели.
+        let settings_y = area.bottom() - PAD - NAV_ITEM_H;
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(area.left(), settings_y),
+            egui::vec2(NAV_W, NAV_ITEM_H),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            self.nav_item(ui, Section::Settings);
         });
     }
 
@@ -430,9 +463,10 @@ impl App {
         self.section = section;
     }
 
-    /// Ctrl+Tab, Ctrl+Shift+Tab и Alt+1…Alt+6 переключают вкладки.
+    /// Ctrl+Tab, Ctrl+Shift+Tab и Alt+1…Alt+7 переключают вкладки.
     fn handle_tab_shortcuts(&mut self, ctx: &egui::Context) {
-        const TABS: [Section; 6] = [
+        const TABS: [Section; 7] = [
+            Section::Assistant,
             Section::Notes,
             Section::Sleep,
             Section::Tasks,
@@ -455,13 +489,14 @@ impl App {
             } else if input.consume_key(egui::Modifiers::COMMAND, egui::Key::Tab) {
                 target = Some((current + 1) % TABS.len());
             } else {
-                const KEYS: [egui::Key; 6] = [
+                const KEYS: [egui::Key; 7] = [
                     egui::Key::Num1,
                     egui::Key::Num2,
                     egui::Key::Num3,
                     egui::Key::Num4,
                     egui::Key::Num5,
                     egui::Key::Num6,
+                    egui::Key::Num7,
                 ];
                 for (index, key) in KEYS.into_iter().enumerate() {
                     if input.consume_key(egui::Modifiers::ALT, key) {
@@ -542,7 +577,146 @@ impl App {
             Section::Notes => self.notes_grid(ui),
             Section::Tasks | Section::Goals => self.checklist_page(ui),
             Section::Programming => self.programming_page(ui),
+            Section::Assistant => self.assistant_page(ui),
             Section::Settings => self.settings_page(ui),
+        }
+    }
+
+    /// «Помощник»: встроенный терминал с TUI opencode, который видит выжимку дневника.
+    fn assistant_page(&mut self, ui: &mut egui::Ui) {
+        if self.terminal.is_none() && self.terminal_error.is_none() {
+            let started = assistant::prepare(&self.conn)
+                .and_then(|dir| terminal::TerminalSession::spawn_opencode(&dir, ui.ctx()));
+            match started {
+                Ok(session) => self.terminal = Some(session),
+                Err(err) => {
+                    self.terminal_error = Some(format!("не удалось запустить помощника: {err}"));
+                }
+            }
+        }
+
+        if let Some(err) = &self.terminal_error {
+            ui.label(
+                RichText::new(err)
+                    .font(theme::body(16.0))
+                    .color(theme::error()),
+            );
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("Запустить снова")
+                            .font(theme::body(16.0))
+                            .color(theme::text()),
+                    )
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::line()))
+                    .corner_radius(4.0)
+                    .min_size(egui::vec2(theme::scaled(180.0), theme::scaled(38.0))),
+                )
+                .clicked()
+            {
+                self.terminal_error = None;
+            }
+            return;
+        }
+
+        // Терминал занимает всё оставшееся место колонки: страница статична,
+        // прокручивается только лента внутри самого терминала.
+        let height = (ui.available_height() - 2.0).max(240.0);
+        let exited = self
+            .terminal
+            .as_ref()
+            .and_then(|session| session.exited())
+            .map(str::to_owned);
+        if let Some(session) = self.terminal.as_mut() {
+            session.show(ui, height);
+        }
+        if let Some(note) = exited {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(note)
+                    .font(theme::body(16.0))
+                    .color(theme::text_dim()),
+            );
+            ui.add_space(8.0);
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("Запустить снова")
+                            .font(theme::body(16.0))
+                            .color(theme::text()),
+                    )
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::line()))
+                    .corner_radius(4.0)
+                    .min_size(egui::vec2(theme::scaled(180.0), theme::scaled(38.0))),
+                )
+                .clicked()
+            {
+                self.terminal = None;
+            }
+        }
+
+        // Знак вопроса — маленькая кнопка в правом нижнем углу поверх терминала.
+        let mut open_help = false;
+        egui::Area::new(egui::Id::unique("assistant-help-fab"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-26.0, -22.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                if help_fab(ui).clicked() {
+                    open_help = true;
+                }
+            });
+        if open_help {
+            self.assistant_help = true;
+        }
+
+        if self.assistant_help {
+            let mut open = self.assistant_help;
+            let mut close = false;
+            egui::Window::new("Справка — Помощник")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.set_max_width(520.0);
+                    for (heading, text) in [
+                        (
+                            "Кто это",
+                            "Внутри OPORA работает ИИ-помощник OpenCode. Он видит выжимку всего дневника: записи по дням (сон, настроение, описание), заметки, дела и цели — и может сам смотреть базу только на чтение.",
+                        ),
+                        (
+                            "Как спросить",
+                            "Кликни мышью по терминалу, напечатай вопрос и нажми Enter. Ответ появится там же. Колесо мыши листает ленту, Ctrl+C прерывает ответ, /exit — выход.",
+                        ),
+                        (
+                            "Что можно спросить",
+                            "«Как мой сон связан с настроением за последний месяц?» · «Какие темы повторяются в заметках?» · «Что я чаще всего откладываю в делах?» · «Найди закономерности по дням недели» · «Что изменить, чтобы спать больше?»",
+                        ),
+                        (
+                            "Границы",
+                            "Помощник только читает данные и советует: он не меняет записи, файлы и само приложение. Твои данные уходят в модель через OpenCode. Если процесс завершился — нажми «Запустить снова».",
+                        ),
+                    ] {
+                        ui.label(
+                            RichText::new(heading)
+                                .font(theme::body(16.0))
+                                .color(theme::text()),
+                        );
+                        ui.label(
+                            RichText::new(text)
+                                .font(theme::body(15.0))
+                                .color(theme::text_dim()),
+                        );
+                        ui.add_space(10.0);
+                    }
+                    if ui.button("Понятно").clicked() {
+                        close = true;
+                    }
+                });
+            self.assistant_help = open && !close;
         }
     }
 
@@ -1681,6 +1855,40 @@ fn checkbox(ui: &mut egui::Ui, done: bool) -> egui::Response {
     response
 }
 
+/// Маленький круглый знак вопроса в правом нижнем углу — открывает справку.
+fn help_fab(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+    let fill = if hovered {
+        theme::surface_hover()
+    } else {
+        theme::surface()
+    };
+    let border = if hovered {
+        theme::text_dim()
+    } else {
+        theme::line()
+    };
+    painter.circle_filled(rect.center(), rect.width() / 2.0, fill);
+    painter.circle_stroke(rect.center(), rect.width() / 2.0, Stroke::new(1.0, border));
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "?",
+        theme::body(18.0),
+        if hovered {
+            theme::text()
+        } else {
+            theme::text_dim()
+        },
+    );
+    response
+}
+
 /// Кнопка создания записи в шапке раздела: подпись сразу говорит, что появится.
 /// Заметка открывает редактор, дело и цель — новую строку в списке.
 fn new_entry_button(ui: &mut egui::Ui, section: Section) -> egui::Response {
@@ -1688,7 +1896,7 @@ fn new_entry_button(ui: &mut egui::Ui, section: Section) -> egui::Response {
         Section::Notes => "+ Новая заметка",
         Section::Tasks => "+ Новое дело",
         Section::Goals => "+ Новая цель",
-        Section::Sleep | Section::Programming | Section::Settings => "+",
+        Section::Sleep | Section::Programming | Section::Assistant | Section::Settings => "+",
     };
     ui.add(
         egui::Button::new(
@@ -1771,6 +1979,19 @@ fn section_icon(painter: &egui::Painter, rect: egui::Rect, section: Section, col
                 ],
                 Stroke::new(1.2, color),
             );
+        }
+        Section::Assistant => {
+            // Искра: четыре луча, как у «магии»/ИИ.
+            let center = rect.center();
+            let outer = rect.width() * 0.42;
+            let inner = outer * 0.28;
+            let mut points = Vec::new();
+            for step in 0..8 {
+                let angle = step as f32 * std::f32::consts::TAU / 8.0 - std::f32::consts::FRAC_PI_2;
+                let radius = if step % 2 == 0 { outer } else { inner };
+                points.push(center + egui::vec2(angle.cos(), angle.sin()) * radius);
+            }
+            painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
         }
         Section::Settings => {
             let center = rect.center();
@@ -2680,8 +2901,8 @@ fn auto_close(ui: &mut egui::Ui, id: egui::Id, text: &mut String) {
 
 /// Ширина колонки контента: как страница, а не форма на весь экран.
 const COLUMN: f32 = 930.0;
-/// Стартовый масштаб интерфейса в долях от обычного (125%).
-const BASE_SCALE: f32 = 1.25;
+/// Стартовый масштаб интерфейса в долях от обычного (125% − 15% = 106.25%).
+const BASE_SCALE: f32 = 1.25 * 0.85;
 /// Высота своей шапки окна на Linux (на Windows заголовок рисует система).
 #[cfg(not(windows))]
 const TITLE_BAR_HEIGHT: f32 = 36.0;
@@ -3009,21 +3230,27 @@ impl eframe::App for App {
                     divider_x = Some(ui.separator().rect.center().x);
                     ui.add_space(10.0);
 
-                    // Заметка занимает весь остаток экрана, но навигация слева
-                    // остаётся: раздел видно, из него можно уйти.
-                    if self.section == Section::Notes && self.note_draft.is_some() {
+                    // Заметка и «Помощник» занимают весь остаток экрана без
+                    // внешней прокрутки: у заметки своя прокрутка текста, у
+                    // помощника терминал не должен уезжать вверх-вниз.
+                    let note_open = self.section == Section::Notes && self.note_draft.is_some();
+                    if note_open || self.section == Section::Assistant {
                         theme::with_content_scale(|| {
                             ui.scope(|ui| {
                                 theme::scale_content_style(ui.style_mut(), theme::CONTENT_SCALE);
-                                // Редактор заметки — в той же колонке, что и страницы
-                                // разделов: та же ширина и то же центрирование.
+                                // Та же колонка, что и у страниц разделов: та же
+                                // ширина и то же центрирование.
                                 let column = ui.available_width().min(COLUMN);
                                 let offset = ((ui.available_width() - column) / 2.0).max(0.0);
                                 ui.horizontal_top(|ui| {
                                     ui.add_space(offset);
                                     ui.vertical(|ui| {
                                         ui.set_width(column);
-                                        self.note_editor(ui);
+                                        if note_open {
+                                            self.note_editor(ui);
+                                        } else {
+                                            self.page(ui);
+                                        }
                                     });
                                 });
                             });
@@ -3036,6 +3263,9 @@ impl eframe::App for App {
                     theme::with_content_scale(|| {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
                             .show(ui, |ui| {
                                 ui.scope(|ui| {
                                     theme::scale_content_style(
@@ -3100,6 +3330,9 @@ mod tests {
             focus_new: false,
             frames: 0,
             zoom_base: None,
+            terminal: None,
+            terminal_error: None,
+            assistant_help: false,
         }
     }
 
