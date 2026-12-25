@@ -71,7 +71,8 @@ static VERCEL: Palette = Palette {
     error: Color32::from_rgb(0xFF, 0x61, 0x66),
 };
 
-static ACTIVE: AtomicU8 = AtomicU8::new(0);
+/// Тема по умолчанию — Vercel (1), «Ночная бумага» — 0.
+static ACTIVE: AtomicU8 = AtomicU8::new(1);
 
 fn palette() -> &'static Palette {
     match ACTIVE.load(Ordering::Relaxed) {
