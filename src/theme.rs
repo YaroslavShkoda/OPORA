@@ -5,6 +5,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
     Vec2,
 };
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const GOLOS: &[u8] = include_bytes!("../assets/fonts/GolosText.ttf");
@@ -125,12 +126,60 @@ pub fn error() -> Color32 {
     palette().error
 }
 
+/// Во сколько раз элементы рабочей колонки крупнее остального окна.
+pub const CONTENT_SCALE: f32 = 1.2;
+
+thread_local! {
+    /// Текущий множитель колонки: 1.0 вне неё, CONTENT_SCALE внутри.
+    static CONTENT_ZOOM: Cell<f32> = const { Cell::new(1.0) };
+}
+
+fn content_zoom() -> f32 {
+    CONTENT_ZOOM.with(Cell::get)
+}
+
+/// Размер элемента рабочей колонки; вне колонки значение не меняется.
+pub fn scaled(value: f32) -> f32 {
+    value * content_zoom()
+}
+
+/// Пока выполняется `f`, шрифты и `scaled()` увеличены на CONTENT_SCALE.
+pub fn with_content_scale<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CONTENT_ZOOM.with(|zoom| zoom.set(1.0));
+        }
+    }
+    CONTENT_ZOOM.with(|zoom| zoom.set(CONTENT_SCALE));
+    let _reset = Reset;
+    f()
+}
+
+/// Увеличивает отступы и текстовые стили внутри рабочей колонки.
+pub fn scale_content_style(style: &mut egui::Style, zoom: f32) {
+    let spacing = &mut style.spacing;
+    spacing.item_spacing *= zoom;
+    spacing.button_padding *= zoom;
+    spacing.interact_size *= zoom;
+    spacing.window_margin *= zoom;
+    spacing.menu_margin *= zoom;
+    spacing.indent *= zoom;
+    spacing.combo_width *= zoom;
+    spacing.icon_width *= zoom;
+    spacing.icon_width_inner *= zoom;
+    spacing.icon_spacing *= zoom;
+    for font in style.text_styles.values_mut() {
+        font.size *= zoom;
+    }
+}
+
 pub fn body(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
+    FontId::new(size * content_zoom(), FontFamily::Proportional)
 }
 
 pub fn serif(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(SERIF.into()))
+    FontId::new(size * content_zoom(), FontFamily::Name(SERIF.into()))
 }
 
 pub fn install(ctx: &egui::Context) {

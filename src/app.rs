@@ -341,7 +341,7 @@ impl App {
             {
                 let remaining = ui.available_width();
                 ui.allocate_ui_with_layout(
-                    egui::vec2(remaining, 104.0),
+                    egui::vec2(remaining, theme::scaled(104.0)),
                     egui::Layout::right_to_left(egui::Align::BOTTOM),
                     |ui| {
                         if new_entry_button(ui, self.section).clicked() {
@@ -430,7 +430,7 @@ impl App {
         self.section = section;
     }
 
-    /// Ctrl+Tab, Ctrl+Shift+Tab и Ctrl+1…Ctrl+6 переключают вкладки.
+    /// Ctrl+Tab, Ctrl+Shift+Tab и Alt+1…Alt+6 переключают вкладки.
     fn handle_tab_shortcuts(&mut self, ctx: &egui::Context) {
         const TABS: [Section; 6] = [
             Section::Notes,
@@ -464,7 +464,7 @@ impl App {
                     egui::Key::Num6,
                 ];
                 for (index, key) in KEYS.into_iter().enumerate() {
-                    if input.consume_key(egui::Modifiers::COMMAND, key) {
+                    if input.consume_key(egui::Modifiers::ALT, key) {
                         target = Some(index);
                         break;
                     }
@@ -576,7 +576,7 @@ impl App {
                     },
                 ))
                 .corner_radius(4.0)
-                .min_size(egui::vec2(170.0, 38.0));
+                .min_size(egui::vec2(theme::scaled(170.0), theme::scaled(38.0)));
                 if ui.add(button).clicked() && !selected {
                     theme::set_theme(choice);
                     theme::apply(ui.ctx());
@@ -602,7 +602,7 @@ impl App {
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.add_sized(
-                    egui::vec2(width - 22.0, 150.0),
+                    egui::vec2(width - theme::scaled(22.0), theme::scaled(150.0)),
                     egui::TextEdit::multiline(&mut self.programming_text)
                         .id(id)
                         .frame(egui::Frame::NONE)
@@ -665,7 +665,7 @@ impl App {
 
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
-                    egui::vec2(30.0, 30.0),
+                    egui::vec2(theme::scaled(30.0), theme::scaled(30.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         ui.label(
@@ -690,7 +690,7 @@ impl App {
                     .frame(egui::Frame::NONE)
                     .hint_text(hint)
                     .desired_width(width)
-                    .min_size(egui::vec2(width, 30.0))
+                    .min_size(egui::vec2(width, theme::scaled(30.0)))
                     .font(theme::body(17.0));
                 if item.done {
                     field = field.text_color(theme::text_dim());
@@ -721,7 +721,7 @@ impl App {
             let number = count + 1;
             ui.horizontal(|ui| {
                 ui.allocate_ui_with_layout(
-                    egui::vec2(30.0, 30.0),
+                    egui::vec2(theme::scaled(30.0), theme::scaled(30.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         ui.label(
@@ -743,7 +743,7 @@ impl App {
                         .frame(egui::Frame::NONE)
                         .hint_text(hint)
                         .desired_width(width)
-                        .min_size(egui::vec2(width, 30.0))
+                        .min_size(egui::vec2(width, theme::scaled(30.0)))
                         .font(theme::body(17.0)),
                 );
                 underline(ui, &response);
@@ -832,7 +832,7 @@ impl App {
                             .color(theme::bg()),
                     )
                     .fill(theme::accent())
-                    .min_size(egui::vec2(150.0, 38.0));
+                    .min_size(egui::vec2(theme::scaled(150.0), theme::scaled(38.0)));
                     if ui.add(button).clicked() {
                         save = true;
                     }
@@ -950,13 +950,15 @@ impl App {
 
                 ui.scope_builder(
                     egui::UiBuilder::new()
-                        .max_rect(rect.shrink(12.0))
+                        .max_rect(rect.shrink(theme::scaled(12.0)))
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                     |ui| {
                         // Текст заметки не должен вылезать за квадрат карточки.
-                        ui.set_clip_rect(ui.clip_rect().intersect(rect.shrink(12.0)));
-                        ui.set_width(NOTE_W - 24.0);
-                        ui.set_height(NOTE_H - 24.0);
+                        ui.set_clip_rect(
+                            ui.clip_rect().intersect(rect.shrink(theme::scaled(12.0))),
+                        );
+                        ui.set_width(NOTE_W - theme::scaled(24.0));
+                        ui.set_height(NOTE_H - theme::scaled(24.0));
                         let has_title = !item.title.trim().is_empty();
                         let title = if has_title {
                             item.title.trim()
@@ -969,7 +971,7 @@ impl App {
                             theme::text_dim()
                         };
                         ui.add_sized(
-                            egui::vec2(NOTE_W - 54.0, 24.0),
+                            egui::vec2(NOTE_W - theme::scaled(54.0), theme::scaled(24.0)),
                             egui::Label::new(
                                 RichText::new(title).font(theme::body(16.0)).color(color),
                             )
@@ -997,8 +999,11 @@ impl App {
                     egui::Sense::click(),
                 );
                 let dots_rect = egui::Rect::from_min_size(
-                    egui::pos2(rect.right() - 36.0, rect.top() + 8.0),
-                    egui::vec2(24.0, 24.0),
+                    egui::pos2(
+                        rect.right() - theme::scaled(36.0),
+                        rect.top() + theme::scaled(8.0),
+                    ),
+                    egui::vec2(theme::scaled(24.0), theme::scaled(24.0)),
                 );
                 let dots = ui.interact(
                     dots_rect,
@@ -1036,11 +1041,14 @@ impl App {
                     ),
                     egui::StrokeKind::Inside,
                 );
-                ui.painter()
-                    .circle_filled(dots_rect.center(), 12.0, theme::surface_hover());
+                ui.painter().circle_filled(
+                    dots_rect.center(),
+                    theme::scaled(12.0),
+                    theme::surface_hover(),
+                );
                 ui.painter().circle_stroke(
                     dots_rect.center(),
-                    12.0,
+                    theme::scaled(12.0),
                     Stroke::new(1.0, theme::line()),
                 );
                 let dots_color = if dots.hovered() {
@@ -1048,10 +1056,10 @@ impl App {
                 } else {
                     theme::text_dim()
                 };
-                for offset in [-5.0, 0.0, 5.0] {
+                for offset in [-5.0, 0.0, 5.0].map(theme::scaled) {
                     ui.painter().circle_filled(
                         dots_rect.center() + egui::vec2(0.0, offset),
-                        1.4,
+                        theme::scaled(1.4),
                         dots_color,
                     );
                 }
@@ -1182,7 +1190,7 @@ impl App {
                 .fill(theme::surface())
                 .stroke(Stroke::new(1.0, theme::line()))
                 .corner_radius(4.0)
-                .min_size(egui::vec2(180.0, 38.0));
+                .min_size(egui::vec2(theme::scaled(180.0), theme::scaled(38.0)));
                 if ui.add(button).clicked() {
                     // Показываем то, что уже сохранено за сегодня.
                     self.sleep_edit_date = None;
@@ -1229,9 +1237,9 @@ impl App {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.sleep_text)
                     .frame(egui::Frame::NONE)
-                    .desired_width(46.0)
-                    // Высота 30: клик по всей строке до линии, а не только по буквам.
-                    .min_size(egui::vec2(46.0, 30.0))
+                    .desired_width(theme::scaled(46.0))
+                    // Клик по всей строке до линии, а не только по буквам.
+                    .min_size(egui::vec2(theme::scaled(46.0), theme::scaled(30.0)))
                     .hint_text("7,5")
                     .font(theme::body(17.0)),
             );
@@ -1265,8 +1273,8 @@ impl App {
 
         // Ссылка стоит рядом с полем, а не под ним: иначе «Сохранить» уезжает
         // за нижний край развёрнутого окна.
-        let action = 64.0;
-        let width = (ui.available_width() - action - 8.0).max(200.0);
+        let action = theme::scaled(64.0);
+        let width = (ui.available_width() - action - theme::scaled(8.0)).max(theme::scaled(200.0));
         let dream_id = egui::Id::unique("dream-note");
         ui.horizontal_top(|ui| {
             egui::Frame::NONE
@@ -1276,7 +1284,7 @@ impl App {
                 .show(ui, |ui| {
                     auto_close(ui, dream_id, &mut self.note);
                     ui.add_sized(
-                        egui::vec2(width - 22.0, 88.0),
+                        egui::vec2(width - theme::scaled(22.0), theme::scaled(88.0)),
                         egui::TextEdit::multiline(&mut self.note)
                             .id(dream_id)
                             .frame(egui::Frame::NONE)
@@ -1298,7 +1306,7 @@ impl App {
                     .color(theme::bg()),
             )
             .fill(theme::accent())
-            .min_size(egui::vec2(160.0, 38.0));
+            .min_size(egui::vec2(theme::scaled(160.0), theme::scaled(38.0)));
 
             if ui.add(button).clicked() {
                 self.submit_sleep();
@@ -1345,8 +1353,22 @@ impl App {
             ui.horizontal(|ui| {
                 let day = date.format("%d.%m").to_string();
                 let numbers = metrics(entry);
-                history_cell(ui, 56.0, &day, 15.0, theme::text_dim(), false);
-                history_cell(ui, 84.0, &numbers, 15.0, theme::text_dim(), false);
+                history_cell(
+                    ui,
+                    theme::scaled(56.0),
+                    &day,
+                    15.0,
+                    theme::text_dim(),
+                    false,
+                );
+                history_cell(
+                    ui,
+                    theme::scaled(84.0),
+                    &numbers,
+                    15.0,
+                    theme::text_dim(),
+                    false,
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if link(ui, "удалить").clicked() {
                         ask = Some(date);
@@ -1372,12 +1394,12 @@ impl App {
                 ui.add_space(2.0);
                 let width = ui.available_width();
                 ui.allocate_ui_with_layout(
-                    egui::vec2(width, 18.0),
+                    egui::vec2(width, theme::scaled(18.0)),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
                         // Кнопки-ссылки без вертикальных полей: иначе строка
                         // подтверждения вырастает до высоты обычной кнопки.
-                        ui.spacing_mut().button_padding = egui::vec2(6.0, 0.0);
+                        ui.spacing_mut().button_padding = egui::vec2(theme::scaled(6.0), 0.0);
                         if link(ui, "да").clicked() {
                             confirmed = Some(date);
                         }
@@ -1547,7 +1569,7 @@ fn image_gallery(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
     egui::ScrollArea::horizontal()
         .id_salt("attached-images")
-        .max_height(104.0)
+        .max_height(theme::scaled(104.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (alt, path) in images {
@@ -1556,8 +1578,8 @@ fn image_gallery(ui: &mut egui::Ui, text: &str) {
                     };
                     ui.add(
                         egui::Image::new(image_uri(&full))
-                            .max_height(96.0)
-                            .max_width(160.0)
+                            .max_height(theme::scaled(96.0))
+                            .max_width(theme::scaled(160.0))
                             .corner_radius(4.0),
                     )
                     .on_hover_text(alt);
@@ -1576,7 +1598,7 @@ fn images_button(ui: &mut egui::Ui) -> egui::Response {
         .fill(theme::surface())
         .stroke(Stroke::new(1.0, theme::line()))
         .corner_radius(4.0)
-        .min_size(egui::vec2(112.0, 30.0)),
+        .min_size(egui::vec2(theme::scaled(112.0), theme::scaled(30.0))),
     )
 }
 
@@ -1591,7 +1613,7 @@ fn history_cell(
     truncate: bool,
 ) {
     ui.allocate_ui_with_layout(
-        egui::vec2(width, 26.0),
+        egui::vec2(width, theme::scaled(26.0)),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             let mut label =
@@ -1621,22 +1643,25 @@ fn underline(ui: &egui::Ui, response: &egui::Response) {
 
 /// Кнопка «сделано»: залитый квадрат с галочкой, а не пустые скобки.
 fn checkbox(ui: &mut egui::Ui, done: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    // Чекбокс живёт только в рабочей колонке, поэтому растёт вместе с ней.
+    let s = theme::scaled(1.0);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(24.0 * s, 24.0 * s), egui::Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let box_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(22.0, 22.0));
+    let box_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(22.0 * s, 22.0 * s));
     let painter = ui.painter();
     if done {
-        painter.rect_filled(box_rect, 6.0, theme::accent());
+        painter.rect_filled(box_rect, 6.0 * s, theme::accent());
         painter.add(egui::Shape::line(
             vec![
-                egui::pos2(box_rect.left() + 5.5, box_rect.center().y + 0.5),
-                egui::pos2(box_rect.center().x - 0.5, box_rect.bottom() - 5.5),
-                egui::pos2(box_rect.right() - 5.0, box_rect.top() + 5.8),
+                egui::pos2(box_rect.left() + 5.5 * s, box_rect.center().y + 0.5 * s),
+                egui::pos2(box_rect.center().x - 0.5 * s, box_rect.bottom() - 5.5 * s),
+                egui::pos2(box_rect.right() - 5.0 * s, box_rect.top() + 5.8 * s),
             ],
-            Stroke::new(2.0, theme::bg()),
+            Stroke::new(2.0 * s, theme::bg()),
         ));
     } else {
         let (fill, border) = if response.hovered() {
@@ -1644,11 +1669,11 @@ fn checkbox(ui: &mut egui::Ui, done: bool) -> egui::Response {
         } else {
             (theme::surface(), theme::line())
         };
-        painter.rect_filled(box_rect, 6.0, fill);
+        painter.rect_filled(box_rect, 6.0 * s, fill);
         painter.rect_stroke(
             box_rect,
-            6.0,
-            Stroke::new(1.3, border),
+            6.0 * s,
+            Stroke::new(1.3 * s, border),
             egui::StrokeKind::Inside,
         );
     }
@@ -1674,7 +1699,7 @@ fn new_entry_button(ui: &mut egui::Ui, section: Section) -> egui::Response {
         .fill(theme::surface())
         .stroke(Stroke::new(1.0, theme::line()))
         .corner_radius(4.0)
-        .min_size(egui::vec2(0.0, 38.0)),
+        .min_size(egui::vec2(0.0, theme::scaled(38.0))),
     )
 }
 
@@ -1778,7 +1803,7 @@ fn back_button(ui: &mut egui::Ui) -> egui::Response {
         .fill(theme::surface())
         .stroke(Stroke::new(1.0, theme::line()))
         .corner_radius(4.0)
-        .min_size(egui::vec2(132.0, 32.0)),
+        .min_size(egui::vec2(theme::scaled(132.0), theme::scaled(32.0))),
     );
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2116,12 +2141,12 @@ fn heading_prefix(line: &str) -> Option<(usize, f32)> {
         return None;
     }
     let size = match hashes {
-        1 => 34.0,
-        2 => 30.0,
-        3 => 26.0,
-        4 => 23.0,
-        5 => 21.0,
-        _ => 20.0,
+        1 => 28.0,
+        2 => 25.0,
+        3 => 22.0,
+        4 => 20.0,
+        5 => 18.0,
+        _ => 17.0,
     };
     Some((hashes + 1, size))
 }
@@ -2165,8 +2190,9 @@ fn note_layouter(
     wrap_width: f32,
     active_line: Option<usize>,
 ) -> std::sync::Arc<egui::Galley> {
-    // Текст заметки крупнее полей формы: в полноэкранном редакторе он главный.
-    let font = theme::body(20.0);
+    // Тот же кегль, что у остальных полей формы: масштаб колонки добавится сам.
+    let font = theme::body(17.0);
+    let wrap_indent = theme::scaled(WRAP_INDENT);
     // Между строками заметки просторнее, чем по умолчанию: легче читать и писать.
     let body_line_height = ui.fonts_mut(|fonts| fonts.row_height(&font)) * NOTE_LINE_SPACING;
     let color = theme::text();
@@ -2215,7 +2241,7 @@ fn note_layouter(
 
         let prefix = prefix_end(line);
         if prefix == 0 {
-            let width = (wrap_width - WRAP_INDENT).max(1.0);
+            let width = (wrap_width - wrap_indent).max(1.0);
             let mut format = egui::text::TextFormat::simple(font.clone(), color);
             format.line_height = Some(body_line_height);
             let mut job = egui::text::LayoutJob::simple_format(line.to_owned(), format);
@@ -2231,7 +2257,7 @@ fn note_layouter(
                 else {
                     continue;
                 };
-                placed.pos.x = WRAP_INDENT - placed.row.glyphs[first].pos.x;
+                placed.pos.x = wrap_indent - placed.row.glyphs[first].pos.x;
             }
             galleys.push(std::sync::Arc::new(galley));
             continue;
@@ -2251,7 +2277,7 @@ fn note_layouter(
         let marker_color = if is_list { theme::text_dim() } else { color };
         let measured = text_width(ui, prefix_text, font.clone());
         let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = (wrap_width - measured - WRAP_INDENT).max(1.0);
+        job.wrap.max_width = (wrap_width - measured - wrap_indent).max(1.0);
         job.keep_trailing_whitespace = true;
         let mut marker_format = egui::text::TextFormat::simple(font.clone(), marker_color);
         marker_format.line_height = line_height;
@@ -2277,7 +2303,7 @@ fn note_layouter(
             else {
                 continue;
             };
-            placed.pos.x = indent + WRAP_INDENT - placed.row.glyphs[first].pos.x;
+            placed.pos.x = indent + wrap_indent - placed.row.glyphs[first].pos.x;
         }
         galleys.push(std::sync::Arc::new(galley));
     }
@@ -2653,7 +2679,7 @@ fn auto_close(ui: &mut egui::Ui, id: egui::Id, text: &mut String) {
 }
 
 /// Ширина колонки контента: как страница, а не форма на весь экран.
-const COLUMN: f32 = 620.0;
+const COLUMN: f32 = 930.0;
 /// Стартовый масштаб интерфейса в долях от обычного (125%).
 const BASE_SCALE: f32 = 1.25;
 /// Высота своей шапки окна на Linux (на Windows заголовок рисует система).
@@ -2673,14 +2699,17 @@ const WINDOW_MARGIN: egui::Margin = egui::Margin {
     bottom: 32,
 };
 /// Заметка — квадрат: сторона и внутренние отступы.
-const NOTE_W: f32 = 220.0;
-const NOTE_H: f32 = 220.0;
+const NOTE_W: f32 = 220.0 * theme::CONTENT_SCALE;
+const NOTE_H: f32 = 220.0 * theme::CONTENT_SCALE;
 /// Ширина колонки подписей — по ней выровнены все строки формы.
-const LABEL_W: f32 = 110.0;
+const LABEL_W: f32 = 110.0 * theme::CONTENT_SCALE;
 /// Строка формы: подпись фиксированной ширины, поле занимает остаток колонки.
 fn field_row(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(LABEL_W, 30.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(LABEL_W, theme::scaled(30.0)),
+            egui::Sense::hover(),
+        );
         ui.painter().text(
             rect.left_center(),
             Align2::LEFT_CENTER,
@@ -2695,7 +2724,10 @@ fn field_row(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui)
 /// Та же строка, но подпись у верхней кромки — для высоких полей.
 fn field_row_top(ui: &mut egui::Ui, caption: &str, field: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(LABEL_W, 30.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(LABEL_W, theme::scaled(30.0)),
+            egui::Sense::hover(),
+        );
         ui.painter().text(
             rect.left_center(),
             Align2::LEFT_CENTER,
@@ -2712,16 +2744,18 @@ fn mood_ruler(ui: &mut egui::Ui, mood: &mut u8) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for value in 1..=10u8 {
-            let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(26.0, 30.0), egui::Sense::click());
+            let (rect, response) = ui.allocate_exact_size(
+                egui::vec2(theme::scaled(26.0), theme::scaled(30.0)),
+                egui::Sense::click(),
+            );
 
             let selected = *mood == value;
             if selected {
                 ui.painter()
-                    .rect_filled(rect.shrink(1.0), 4.0, theme::accent());
+                    .rect_filled(rect.shrink(theme::scaled(1.0)), 4.0, theme::accent());
             } else if response.hovered() {
                 ui.painter()
-                    .rect_filled(rect.shrink(1.0), 4.0, theme::surface());
+                    .rect_filled(rect.shrink(theme::scaled(1.0)), 4.0, theme::surface());
             }
 
             let color = if selected {
@@ -2978,26 +3012,51 @@ impl eframe::App for App {
                     // Заметка занимает весь остаток экрана, но навигация слева
                     // остаётся: раздел видно, из него можно уйти.
                     if self.section == Section::Notes && self.note_draft.is_some() {
-                        self.note_editor(ui);
-                        return;
-                    }
-
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            // Колонка не шире 620 и никогда не шире остатка окна:
-                            // на узком окне она сжимается, а не уезжает за край.
-                            let column = ui.available_width().min(COLUMN);
-                            let offset = ((ui.available_width() - column) / 2.0).max(0.0);
-
-                            ui.horizontal_top(|ui| {
-                                ui.add_space(offset);
-                                ui.vertical(|ui| {
-                                    ui.set_width(column);
-                                    self.page(ui);
+                        theme::with_content_scale(|| {
+                            ui.scope(|ui| {
+                                theme::scale_content_style(ui.style_mut(), theme::CONTENT_SCALE);
+                                // Редактор заметки — в той же колонке, что и страницы
+                                // разделов: та же ширина и то же центрирование.
+                                let column = ui.available_width().min(COLUMN);
+                                let offset = ((ui.available_width() - column) / 2.0).max(0.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(offset);
+                                    ui.vertical(|ui| {
+                                        ui.set_width(column);
+                                        self.note_editor(ui);
+                                    });
                                 });
                             });
                         });
+                        return;
+                    }
+
+                    // Всё в рабочей колонке крупнее на CONTENT_SCALE; навигация,
+                    // шапка окна и тосты остаются в обычном масштабе.
+                    theme::with_content_scale(|| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.scope(|ui| {
+                                    theme::scale_content_style(
+                                        ui.style_mut(),
+                                        theme::CONTENT_SCALE,
+                                    );
+                                    // Колонка не шире COLUMN и никогда не шире остатка окна:
+                                    // на узком окне она сжимается, а не уезжает за край.
+                                    let column = ui.available_width().min(COLUMN);
+                                    let offset = ((ui.available_width() - column) / 2.0).max(0.0);
+
+                                    ui.horizontal_top(|ui| {
+                                        ui.add_space(offset);
+                                        ui.vertical(|ui| {
+                                            ui.set_width(column);
+                                            self.page(ui);
+                                        });
+                                    });
+                                });
+                            });
+                    });
                 });
             });
 
