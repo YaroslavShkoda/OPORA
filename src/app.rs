@@ -149,6 +149,8 @@ pub struct App {
     focus_new: bool,
     /// Сколько кадров уже отрисовано — по нему ловится момент, когда окно показано.
     frames: u32,
+    /// Множитель масштаба, дающий BASE_SCALE при системном масштабе (BASE_SCALE / native ppp).
+    zoom_base: Option<f32>,
 }
 
 impl App {
@@ -157,6 +159,8 @@ impl App {
         // Декодеры картинок для заметок и заданий.
         egui_extras::install_image_loaders(ctx);
         // Стартовый масштаб — как после Ctrl+0, независимо от прошлой сессии.
+        // Системный масштаб (например 150%) приходит как native ppp, поэтому
+        // сам множитель подгоняется под BASE_SCALE на первом кадре.
         ctx.set_zoom_factor(1.0);
 
         let mut app = Self {
@@ -181,6 +185,7 @@ impl App {
             pending_delete: None,
             focus_new: false,
             frames: 0,
+            zoom_base: None,
         };
         app.load_day();
         app.reload_entries();
@@ -488,6 +493,14 @@ impl App {
         if let Some(index) = target {
             self.switch_section(TABS[index]);
         }
+
+        // Ctrl+0 — ровно BASE_SCALE с учётом системного масштаба; встроенный сброс
+        // egui вернул бы множитель 1.0, то есть системные 150%.
+        if let Some(base) = self.zoom_base
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Num0))
+        {
+            ctx.set_zoom_factor(base);
+        }
     }
 
     /// Лёгкое уведомление справа сверху; гаснет само через пару секунд.
@@ -501,8 +514,13 @@ impl App {
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64((until - now).max(0.01)));
+        // На Linux сверху своя шапка: плашка должна висеть под ней, а не на кнопках.
+        #[cfg(windows)]
+        let top = 18.0;
+        #[cfg(not(windows))]
+        let top = 18.0 + TITLE_BAR_HEIGHT;
         egui::Area::new(egui::Id::unique("toast"))
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, 18.0))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, top))
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
@@ -1465,7 +1483,13 @@ fn resolve_image(path: &str) -> Option<PathBuf> {
 }
 
 fn image_uri(path: &Path) -> String {
-    format!("file:///{}", path.display().to_string().replace('\\', "/"))
+    let normalized = path.display().to_string().replace('\\', "/");
+    // Windows-путь вида `C:/...` требует три слэша, unix-путь уже начинается с `/`.
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
 }
 
 /// Все картинки из текста в порядке появления: `![alt](path)`.
@@ -2660,6 +2684,11 @@ fn auto_close(ui: &mut egui::Ui, id: egui::Id, text: &mut String) {
 
 /// Ширина колонки контента: как страница, а не форма на весь экран.
 const COLUMN: f32 = 620.0;
+/// Стартовый масштаб интерфейса в долях от обычного (125%).
+const BASE_SCALE: f32 = 1.25;
+/// Высота своей шапки окна на Linux (на Windows заголовок рисует система).
+#[cfg(not(windows))]
+const TITLE_BAR_HEIGHT: f32 = 36.0;
 /// Ширина левой навигации: по самой длинной подписи, без запаса справа.
 const NAV_W: f32 = 64.0;
 /// Высота пункта навигации: крупный значок сверху, подпись снизу.
@@ -2791,6 +2820,148 @@ fn tint_title_bar(frame: &eframe::Frame) {
 #[cfg(not(windows))]
 fn tint_title_bar(_frame: &eframe::Frame) {}
 
+/// Своя шапка окна на Linux: системный заголовок GNOME красится только темой
+/// системы, поэтому окно идёт без декораций, а полосу с названием и кнопками
+/// рисуем в цвет фона активной темы.
+#[cfg(not(windows))]
+fn title_bar(ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let width = ui.available_width();
+    let (rect, bar) = ui.allocate_exact_size(
+        egui::vec2(width, TITLE_BAR_HEIGHT),
+        egui::Sense::click_and_drag(),
+    );
+    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+
+    if bar.drag_started() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    if bar.double_clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme::bg());
+    painter.text(
+        rect.left_center() + egui::vec2(16.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        "OPORA",
+        theme::serif(15.0),
+        theme::text_dim(),
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - 1.0),
+            rect.right_bottom(),
+        ),
+        0.0,
+        theme::line(),
+    );
+
+    const BUTTON: f32 = 44.0;
+    let button_rect = |index: f32| {
+        let right = rect.right() - (2.0 - index) * BUTTON;
+        egui::Rect::from_min_max(
+            egui::pos2(right - BUTTON, rect.top()),
+            egui::pos2(right, rect.bottom() - 1.0),
+        )
+    };
+    let minimize = ui.interact(
+        button_rect(0.0),
+        ui.scope_id().with("title-minimize"),
+        egui::Sense::click(),
+    );
+    let maximize = ui.interact(
+        button_rect(1.0),
+        ui.scope_id().with("title-maximize"),
+        egui::Sense::click(),
+    );
+    let close = ui.interact(
+        button_rect(2.0),
+        ui.scope_id().with("title-close"),
+        egui::Sense::click(),
+    );
+
+    if minimize.clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+    if maximize.clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    }
+    if close.clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    for (response, fill) in [
+        (&minimize, theme::surface_hover()),
+        (&maximize, theme::surface_hover()),
+        (&close, theme::error()),
+    ] {
+        if response.hovered() {
+            painter.rect_filled(response.rect, 0.0, fill);
+        }
+    }
+
+    let icon_color = |response: &egui::Response, on_close: bool| {
+        if response.hovered() && on_close {
+            egui::Color32::WHITE
+        } else if response.hovered() {
+            theme::text()
+        } else {
+            theme::text_dim()
+        }
+    };
+
+    // Свернуть: горизонтальная черта.
+    let center = minimize.rect.center();
+    painter.line_segment(
+        [
+            center + egui::vec2(-5.0, 0.0),
+            center + egui::vec2(5.0, 0.0),
+        ],
+        Stroke::new(1.5, icon_color(&minimize, false)),
+    );
+
+    // Развернуть: квадрат; вернуть из развёрнутого — два наложенных квадрата.
+    let center = maximize.rect.center();
+    let stroke = Stroke::new(1.5, icon_color(&maximize, false));
+    if maximized {
+        let back =
+            egui::Rect::from_center_size(center + egui::vec2(1.0, -1.0), egui::vec2(8.0, 8.0));
+        let front =
+            egui::Rect::from_center_size(center + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0));
+        painter.rect_stroke(back, 0.0, stroke, egui::StrokeKind::Middle);
+        let fill = if maximize.hovered() {
+            theme::surface_hover()
+        } else {
+            theme::bg()
+        };
+        painter.rect_filled(front, 0.0, fill);
+        painter.rect_stroke(front, 0.0, stroke, egui::StrokeKind::Middle);
+    } else {
+        let square = egui::Rect::from_center_size(center, egui::vec2(10.0, 10.0));
+        painter.rect_stroke(square, 0.0, stroke, egui::StrokeKind::Middle);
+    }
+
+    // Закрыть: крестик.
+    let center = close.rect.center();
+    let stroke = Stroke::new(1.5, icon_color(&close, true));
+    painter.line_segment(
+        [
+            center + egui::vec2(-4.5, -4.5),
+            center + egui::vec2(4.5, 4.5),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(-4.5, 4.5),
+            center + egui::vec2(4.5, -4.5),
+        ],
+        stroke,
+    );
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Окно появляется только после первого кадра, а «развернуть» скрытое окно
@@ -2800,6 +2971,13 @@ impl eframe::App for App {
         if self.frames == 1 {
             tint_title_bar(frame);
         }
+        if self.zoom_base.is_none()
+            && let Some(native) = ui.ctx().native_pixels_per_point()
+        {
+            let base = BASE_SCALE / native;
+            self.zoom_base = Some(base);
+            ui.ctx().set_zoom_factor(base);
+        }
         if self.frames == 2 && !ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false)) {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
@@ -2808,6 +2986,14 @@ impl eframe::App for App {
         self.handle_tab_shortcuts(ui.ctx());
         self.show_toast(ui.ctx());
 
+        // Заливаем фоном всё окно: между шапкой и содержимым остаётся
+        // вертикальный item_spacing, и без этого он просвечивал бы цветом окна.
+        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::bg());
+
+        #[cfg(not(windows))]
+        title_bar(ui);
+
+        let mut divider_x = None;
         egui::Frame::NONE
             .fill(theme::bg())
             .inner_margin(WINDOW_MARGIN)
@@ -2816,7 +3002,7 @@ impl eframe::App for App {
                     self.nav(ui);
                     // Линия ближе к навигации, но не задевает подписи.
                     ui.add_space(6.0);
-                    ui.separator();
+                    divider_x = Some(ui.separator().rect.center().x);
                     ui.add_space(10.0);
 
                     // Заметка занимает весь остаток экрана, но навигация слева
@@ -2844,6 +3030,17 @@ impl eframe::App for App {
                         });
                 });
             });
+
+        // Штатный separator живёт внутри полей кадра и не доходит до краёв окна,
+        // поэтому по его оси проводим линию от шапки до самого низа.
+        if let Some(x) = divider_x {
+            #[cfg(not(windows))]
+            let top = ui.max_rect().top() + TITLE_BAR_HEIGHT;
+            #[cfg(windows)]
+            let top = ui.max_rect().top();
+            let stroke = ui.style().visuals.widgets.noninteractive.bg_stroke;
+            ui.painter().vline(x, top..=ui.max_rect().bottom(), stroke);
+        }
     }
 }
 
@@ -2873,6 +3070,7 @@ mod tests {
             pending_delete: None,
             focus_new: false,
             frames: 0,
+            zoom_base: None,
         }
     }
 

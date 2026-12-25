@@ -40,10 +40,18 @@ pub struct StoredItem {
     pub done: bool,
 }
 
-/// `%APPDATA%\Opora\opora.db`
+/// `%APPDATA%\Opora\opora.db` на Windows, `<проект>/data/opora.db` на Linux:
+/// личные данные лежат рядом с исходниками, в гите папка `data/` игнорируется.
+/// Как хранить базу у пользователей — решим позже.
 pub fn default_path() -> Result<PathBuf> {
-    let appdata = std::env::var_os("APPDATA").context("переменная APPDATA не задана")?;
-    Ok(PathBuf::from(appdata).join("Opora").join("opora.db"))
+    #[cfg(windows)]
+    let dir = {
+        let appdata = std::env::var_os("APPDATA").context("переменная APPDATA не задана")?;
+        PathBuf::from(appdata).join("Opora")
+    };
+    #[cfg(not(windows))]
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+    Ok(dir.join("opora.db"))
 }
 
 /// Открывает базу, создавая папку и таблицу при первом запуске.
