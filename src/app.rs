@@ -5,7 +5,7 @@ use opora::entry::{self, Entry};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
-use crate::{assistant, terminal, theme};
+use crate::{assistant, chat, theme};
 
 const MONTHS: [&str; 12] = [
     "января",
@@ -156,10 +156,8 @@ pub struct App {
     frames: u32,
     /// Множитель масштаба, дающий BASE_SCALE при системном масштабе (BASE_SCALE / native ppp).
     zoom_base: Option<f32>,
-    /// Живая сессия встроенного терминала помощника.
-    terminal: Option<terminal::TerminalSession>,
-    /// Ошибка запуска помощника (opencode не найден и т.п.).
-    terminal_error: Option<String>,
+    /// Чат с ИИ-помощником: сообщения, поле ввода и текущий запрос.
+    chat: chat::AssistantChat,
     /// Открыто ли окно «Справка» в разделе «Помощник».
     assistant_help: bool,
 }
@@ -197,8 +195,7 @@ impl App {
             focus_new: false,
             frames: 0,
             zoom_base: None,
-            terminal: None,
-            terminal_error: None,
+            chat: chat::AssistantChat::default(),
             assistant_help: false,
         };
         app.load_day();
@@ -558,10 +555,13 @@ impl App {
 
     /// Содержимое открытого раздела.
     fn page(&mut self, ui: &mut egui::Ui) {
-        self.header(ui);
-        ui.add_space(20.0);
-        ui.separator();
-        ui.add_space(24.0);
+        // У «Помощника» нет даты и заголовка: раздел целиком отдан терминалу.
+        if self.section != Section::Assistant {
+            self.header(ui);
+            ui.add_space(20.0);
+            ui.separator();
+            ui.add_space(24.0);
+        }
 
         if let Some(err) = &self.error {
             ui.label(
@@ -582,83 +582,112 @@ impl App {
         }
     }
 
-    /// «Помощник»: встроенный терминал с TUI opencode, который видит выжимку дневника.
+    /// «Помощник»: чат с opencode, который видит выжимку дневника.
     fn assistant_page(&mut self, ui: &mut egui::Ui) {
-        if self.terminal.is_none() && self.terminal_error.is_none() {
-            let started = assistant::prepare(&self.conn)
-                .and_then(|dir| terminal::TerminalSession::spawn_opencode(&dir, ui.ctx()));
-            match started {
-                Ok(session) => self.terminal = Some(session),
-                Err(err) => {
-                    self.terminal_error = Some(format!("не удалось запустить помощника: {err}"));
+        self.chat.poll(ui.ctx());
+
+        // Низ страницы занимает поле ввода, остальное — лента сообщений.
+        // Страница статична: прокручивается только лента.
+        let input_height = theme::scaled(132.0);
+        let log_height = (ui.available_height() - input_height).max(120.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("assistant-chat")
+            .max_height(log_height)
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if self.chat.messages.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "Спросите что-нибудь о своём дневнике: сон, настроение, заметки, дела, цели.",
+                        )
+                        .font(theme::body(17.0))
+                        .color(theme::text_dim()),
+                    );
+                    ui.add_space(theme::scaled(8.0));
+                }
+                for message in &self.chat.messages {
+                    chat_bubble(ui, message);
+                    ui.add_space(theme::scaled(10.0));
+                }
+                if self.chat.running {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new("думает…")
+                                .font(theme::body(16.0))
+                                .color(theme::text_dim()),
+                        );
+                    });
+                }
+                if let Some(err) = &self.chat.error {
+                    ui.label(
+                        RichText::new(err)
+                            .font(theme::body(16.0))
+                            .color(theme::error()),
+                    );
+                }
+            });
+
+        ui.add_space(theme::scaled(10.0));
+
+        let input_id = egui::Id::unique("assistant-input");
+        let focused = ui.memory(|memory| memory.has_focus(input_id));
+        let enter = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+
+        let mut send = false;
+        ui.horizontal_top(|ui| {
+            let button_width = theme::scaled(140.0);
+            let width = (ui.available_width() - button_width - theme::scaled(10.0)).max(120.0);
+            ui.add(
+                egui::TextEdit::multiline(&mut self.chat.input)
+                    .id(input_id)
+                    .hint_text("Спросите о дневнике…")
+                    .font(theme::body(17.0))
+                    .desired_rows(2)
+                    .desired_width(width),
+            );
+            let send_button = egui::Button::new(
+                RichText::new("Отправить")
+                    .font(theme::body(16.0))
+                    .color(theme::text()),
+            )
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0, theme::line()))
+            .corner_radius(4.0)
+            .min_size(egui::vec2(button_width, theme::scaled(48.0)));
+            if ui
+                .add_enabled(
+                    !self.chat.running && !self.chat.input.trim().is_empty(),
+                    send_button,
+                )
+                .clicked()
+            {
+                send = true;
+            }
+        });
+        ui.add_space(theme::scaled(4.0));
+        ui.label(
+            RichText::new("Enter — отправить · Shift+Enter — новая строка")
+                .font(theme::body(15.0))
+                .color(theme::text_dim()),
+        );
+
+        if (send || enter) && !self.chat.running {
+            let prompt = self.chat.input.trim().to_owned();
+            if !prompt.is_empty() {
+                self.chat.input.clear();
+                let started =
+                    assistant::prepare(&self.conn).and_then(|dir| self.chat.ask(dir, prompt));
+                if let Err(err) = started {
+                    self.chat.error = Some(format!("не удалось запустить помощника: {err}"));
                 }
             }
         }
 
-        if let Some(err) = &self.terminal_error {
-            ui.label(
-                RichText::new(err)
-                    .font(theme::body(16.0))
-                    .color(theme::error()),
-            );
-            ui.add_space(10.0);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Запустить снова")
-                            .font(theme::body(16.0))
-                            .color(theme::text()),
-                    )
-                    .fill(theme::surface())
-                    .stroke(Stroke::new(1.0, theme::line()))
-                    .corner_radius(4.0)
-                    .min_size(egui::vec2(theme::scaled(180.0), theme::scaled(38.0))),
-                )
-                .clicked()
-            {
-                self.terminal_error = None;
-            }
-            return;
-        }
-
-        // Терминал занимает всё оставшееся место колонки: страница статична,
-        // прокручивается только лента внутри самого терминала.
-        let height = (ui.available_height() - 2.0).max(240.0);
-        let exited = self
-            .terminal
-            .as_ref()
-            .and_then(|session| session.exited())
-            .map(str::to_owned);
-        if let Some(session) = self.terminal.as_mut() {
-            session.show(ui, height);
-        }
-        if let Some(note) = exited {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(note)
-                    .font(theme::body(16.0))
-                    .color(theme::text_dim()),
-            );
-            ui.add_space(8.0);
-            if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Запустить снова")
-                            .font(theme::body(16.0))
-                            .color(theme::text()),
-                    )
-                    .fill(theme::surface())
-                    .stroke(Stroke::new(1.0, theme::line()))
-                    .corner_radius(4.0)
-                    .min_size(egui::vec2(theme::scaled(180.0), theme::scaled(38.0))),
-                )
-                .clicked()
-            {
-                self.terminal = None;
-            }
-        }
-
-        // Знак вопроса — маленькая кнопка в правом нижнем углу поверх терминала.
+        // Знак вопроса — маленькая кнопка в правом нижнем углу поверх чата.
         let mut open_help = false;
         egui::Area::new(egui::Id::unique("assistant-help-fab"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-26.0, -22.0))
@@ -689,7 +718,7 @@ impl App {
                         ),
                         (
                             "Как спросить",
-                            "Кликни мышью по терминалу, напечатай вопрос и нажми Enter. Ответ появится там же. Колесо мыши листает ленту, Ctrl+C прерывает ответ, /exit — выход.",
+                            "Напиши вопрос в поле внизу и нажми Enter (Shift+Enter — перенос строки). Ответ появится в ленте, пока помощник думает — подожди немного. Колесо мыши листает ленту.",
                         ),
                         (
                             "Что можно спросить",
@@ -697,7 +726,7 @@ impl App {
                         ),
                         (
                             "Границы",
-                            "Помощник только читает данные и советует: он не меняет записи, файлы и само приложение. Твои данные уходят в модель через OpenCode. Если процесс завершился — нажми «Запустить снова».",
+                            "Помощник только читает данные и советует: он не меняет записи, файлы и само приложение. Твои данные уходят в модель через OpenCode.",
                         ),
                     ] {
                         ui.label(
@@ -1853,6 +1882,39 @@ fn checkbox(ui: &mut egui::Ui, done: bool) -> egui::Response {
     }
 
     response
+}
+
+/// Пузырь сообщения в чате помощника: вопрос справа, ответ слева.
+fn chat_bubble(ui: &mut egui::Ui, message: &chat::ChatMessage) {
+    if message.text.trim().is_empty() {
+        return;
+    }
+    let max_width = (ui.available_width() * 0.8).max(120.0);
+    let fill = if message.user {
+        theme::surface_hover()
+    } else {
+        theme::surface()
+    };
+    let layout = if message.user {
+        egui::Layout::right_to_left(egui::Align::TOP)
+    } else {
+        egui::Layout::left_to_right(egui::Align::TOP)
+    };
+    ui.with_layout(layout, |ui| {
+        egui::Frame::NONE
+            .fill(fill)
+            .stroke(Stroke::new(1.0, theme::line()))
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_max_width(max_width);
+                ui.label(
+                    RichText::new(&message.text)
+                        .font(theme::body(17.0))
+                        .color(theme::text()),
+                );
+            });
+    });
 }
 
 /// Маленький круглый знак вопроса в правом нижнем углу — открывает справку.
@@ -3330,8 +3392,7 @@ mod tests {
             focus_new: false,
             frames: 0,
             zoom_base: None,
-            terminal: None,
-            terminal_error: None,
+            chat: chat::AssistantChat::default(),
             assistant_help: false,
         }
     }

@@ -12,10 +12,8 @@ egui_plot = "0.38.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 rfd = "0.15"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-# Встроенный терминал помощника: PTY для запуска TUI opencode и разбор
-# управляющих последовательностей для отрисовки в egui.
-portable-pty = "0.9"
-vt100 = "0.18"
+# Разбор JSON-событий `opencode run --format json` в чате помощника.
+serde_json = "1.0"
 
 # Цвет заголовка окна Windows задаётся только через DWM. Оба крейта уже
 # есть в дереве зависимостей eframe/winit, новых версий не подтягивается.

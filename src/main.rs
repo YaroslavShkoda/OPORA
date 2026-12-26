@@ -2,7 +2,7 @@
 
 mod app;
 mod assistant;
-mod terminal;
+mod chat;
 mod theme;
 
 use eframe::egui;
